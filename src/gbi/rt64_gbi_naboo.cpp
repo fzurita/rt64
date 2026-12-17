@@ -1940,6 +1940,32 @@ namespace RT64 {
             }
         }
 
+        // [IJIM widescreen] Per-8-byte-slot bitset over 8 MiB RDRAM tagging
+        // fullscreen-snapshot G_TEXRECT commands (e.g. pause/inventory sepia
+        // background tiles) so they stretch cleanly across widescreen viewports
+        // while keeping HUD/title 2D sprites in their true 4:3 aspect ratio.
+        static constexpr uint32_t TEXRECT_STRETCH_WORDS = (8u * 1024u * 1024u) / (8u * 32u);
+        static uint32_t texRectStretchBits[TEXRECT_STRETCH_WORDS] = {};
+
+        void setTexRectStretch(uint32_t dlPhys, bool stretch) {
+            const uint32_t slot = (dlPhys & 0x00FFFFFFu) >> 3;
+            const uint32_t wordIdx = slot >> 5;
+            if (wordIdx >= TEXRECT_STRETCH_WORDS) return;
+            const uint32_t mask = 1u << (slot & 31u);
+            if (stretch) {
+                texRectStretchBits[wordIdx] |= mask;
+            } else {
+                texRectStretchBits[wordIdx] &= ~mask;
+            }
+        }
+
+        static inline bool isTexRectStretch(uint32_t dlPhys) {
+            const uint32_t slot = (dlPhys & 0x00FFFFFFu) >> 3;
+            const uint32_t wordIdx = slot >> 5;
+            if (wordIdx >= TEXRECT_STRETCH_WORDS) return false;
+            return (texRectStretchBits[wordIdx] & (1u << (slot & 31u))) != 0u;
+        }
+
         static void texRectCommon(State *state, DisplayList **dl, bool flip) {
             if (pendingCall != 0) {
                 const uint32_t addr = pendingCall;
@@ -1948,6 +1974,10 @@ namespace RT64 {
                 pushSubDl(state, dl, addr, *dl - 1);
                 return;
             }
+            const uint32_t dlPhys = (state->RDRAM != nullptr)
+                ? uint32_t(reinterpret_cast<const uint8_t *>(*dl) - state->RDRAM)
+                : 0u;
+            const bool stretch = isTexRectStretch(dlPhys);
             const int32_t ulx = (*dl)->p1(12, 12);
             const int32_t uly = (*dl)->p1(0, 12);
             const int32_t lrx = (*dl)->p0(12, 12);
@@ -1958,7 +1988,17 @@ namespace RT64 {
             const int16_t ult = (*dl)->p0(0, 16);
             const int16_t dsdx = (*dl)->p1(16, 16);
             const int16_t dtdy = (*dl)->p1(0, 16);
-            state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);
+            if (stretch) {
+                const uint8_t savedRectAspect = state->rdp->extended.global.rectAspect;
+                const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+                state->rdp->extended.global.rectAspect = G_EX_ASPECT_STRETCH;
+                state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+                state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);
+                state->rdp->extended.global.rectAspect = savedRectAspect;
+                state->rdp->extended.global.scissorAspect = savedScissorAspect;
+            } else {
+                state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);
+            }
         }
 
         void texRect(State *state, DisplayList **dl) {

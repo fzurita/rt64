@@ -721,10 +721,12 @@ namespace RT64 {
         if (!(resScale.y > 0.0f)) resScale.y = 1.0f;
         uint32_t scaledW = 0, scaledH = 0, misalignX = 0;
         RenderTarget::computeScaledSize(width, height, resScale, scaledW, scaledH, misalignX);
-        const uint32_t nativeScaledW = uint32_t(std::clamp(std::lround(width * resScale.y), 1L, RenderTarget::MaxDimension));
-        const uint32_t srcW = std::min(texW, std::min(scaledW, nativeScaledW));
-        const uint32_t srcH = std::min(texH, scaledH);
-        const uint32_t srcX0 = (scaledW > nativeScaledW) ? std::min(texW - srcW, (scaledW - nativeScaledW) / 2u) : 0u;
+        // [IJIM widescreen] Sample the full rendered viewport width (including
+        // anamorphic 4:3 and expanded 16:9/ultrawide) so pause/inventory sepia
+        // readback captures the entire frame 1:1 instead of cropping the center.
+        const uint32_t srcW = std::max(1u, std::min(texW, scaledW));
+        const uint32_t srcH = std::max(1u, std::min(texH, scaledH));
+        const uint32_t srcX0 = 0u;
 
         for (uint32_t y = 0; y < height; y++) {
             const uint32_t sy = std::min(srcH - 1u, uint32_t((uint64_t(y) * 2u + 1u) * srcH / (uint64_t(height) * 2u)));
