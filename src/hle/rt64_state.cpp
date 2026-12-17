@@ -30,6 +30,10 @@
 #define MI_INTR_DP          0x00000020
 #define MI_INTR_SP          0x00000001
 
+// [ws2Window] Hide RT64's built-in "Game editor" / "Inspector" panels unless
+// explicitly toggled on by pc_port's Help > RT64 Game Editor menu item.
+extern "C" int pc_interactive_show_rt64_editor(void);
+
 namespace RT64 {
     const float ShiftScaleMap[] = {
         1.0f,
@@ -2462,6 +2466,12 @@ namespace RT64 {
         Workload &workload = ext.workloadQueue->workloads[lastWorkloadIndex];
         InspectorMode inspectorMode = InspectorMode::None;
         inspector->newFrame(ext.framebufferGraphicsWorker);
+
+        if (!pc_interactive_show_rt64_editor()) {
+            inspector->endFrame();
+            ext.presentQueue->inspectorMutex.unlock();
+            return;
+        }
 
         if (ext.app->freeCamClearQueued) {
             debuggerInspector.camera.enabled = false;
