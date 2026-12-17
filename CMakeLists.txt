@@ -36,15 +36,31 @@ function(preprocess INFILE OUTFILE OPTIONS)
 endfunction()
 
 if (WIN32)
-    set (DXC "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc.exe")
+    # [IJIM pcWinDeploy mingw-xbuild] Cross-compiling FROM a Linux host
+    # (CMAKE_HOST_SYSTEM_NAME=Linux): dxc.exe (a PE binary) cannot run at
+    # build time on the host, but the vendored dxc-linux emits byte-valid
+    # DXIL (DXBC verified by execution) and SPIRV identically. Native
+    # Windows builds keep dxc.exe exactly as upstream.
+    if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        set (DXC "LD_LIBRARY_PATH=${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64" "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc-linux")
+    else()
+        set (DXC "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxc.exe")
+    endif()
     add_compile_definitions(
         NOMINMAX
         __PRFCHWINTRIN_H
     )
 
-    # Dependencies that must be next to the DLL.
-    configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxcompiler.dll" "dxcompiler.dll" COPYONLY)
-    configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxil.dll" "dxil.dll" COPYONLY)
+    # Dependencies that must be next to the DLL. [IJIM pcWinDeploy] Vendored
+    # (Linux-pruned) trees may lack the Windows DXC payloads; guard so the
+    # cross configure does not hard-fail — a native Windows build that
+    # actually needs them still gets them from the unpruned upstream tree.
+    if (EXISTS "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxcompiler.dll")
+        configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxcompiler.dll" "dxcompiler.dll" COPYONLY)
+    endif()
+    if (EXISTS "${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxil.dll")
+        configure_file("${PROJECT_SOURCE_DIR}/src/contrib/dxc/bin/x64/dxil.dll" "dxil.dll" COPYONLY)
+    endif()
 elseif (APPLE)
     if (CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
         # find zlib and include in dyld path
@@ -70,6 +86,28 @@ set(ZSTD_BUILD_STATIC ON)
 set(ZSTD_BUILD_SHARED OFF)
 
 add_subdirectory(src/tools/file_to_c)
+
+# [IJIM pcWinDeploy mingw-xbuild] file_to_c is a BUILD-TIME host tool:
+# under a MinGW cross build the target-built file_to_c.exe (PE) cannot
+# execute on the Linux build host. When cross-compiling from Linux,
+# compile the same source with the host compiler at configure time and
+# point the shader custom commands at it. Native builds unchanged
+# (generator expression over the real target).
+if (CMAKE_CROSSCOMPILING AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+    find_program(IJIM_HOST_CXX NAMES c++ g++ REQUIRED)
+    set(IJIM_FILE_TO_C_HOST "${CMAKE_BINARY_DIR}/ijim_file_to_c_host")
+    execute_process(
+        COMMAND ${IJIM_HOST_CXX} -O2 -std=c++17
+                -o ${IJIM_FILE_TO_C_HOST}
+                ${PROJECT_SOURCE_DIR}/src/tools/file_to_c/file_to_c.cpp
+        RESULT_VARIABLE IJIM_FTC_RC)
+    if (NOT IJIM_FTC_RC EQUAL 0)
+        message(FATAL_ERROR "IJIM mingw-xbuild: host file_to_c build failed rc=${IJIM_FTC_RC}")
+    endif()
+    set(FILE_TO_C_EXECUTABLE ${IJIM_FILE_TO_C_HOST})
+else()
+    set(FILE_TO_C_EXECUTABLE $<TARGET_FILE:file_to_c>)
+endif()
 add_subdirectory(src/contrib/re-spirv)
 add_subdirectory(src/contrib/nativefiledialog-extended)
 add_subdirectory(src/contrib/zstd/build/cmake)
@@ -118,7 +156,7 @@ function(build_shader_spirv_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
         COMMAND ${DXC} ${DXC_SPV_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.spv
         DEPENDS ${FILENAME})
     add_custom_command(OUTPUT ${OUTNAME}.spirv.c
-        COMMAND file_to_c ${OUTNAME}.spv ${TARGET_NAME}BlobSPIRV ${OUTNAME}.spirv.c ${OUTNAME}.spirv.h
+        COMMAND ${FILE_TO_C_EXECUTABLE} ${OUTNAME}.spv ${TARGET_NAME}BlobSPIRV ${OUTNAME}.spirv.c ${OUTNAME}.spirv.h
         DEPENDS ${OUTNAME}.spv file_to_c
         BYPRODUCTS ${OUTNAME}.spirv.h)
     target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.spirv.c)
@@ -129,7 +167,7 @@ function(build_shader_dxil_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
         COMMAND ${DXC} ${DXC_DXIL_OPTS} ${ARGN} ${FILENAME} /Fo ${OUTNAME}.dxil
         DEPENDS ${FILENAME})
     add_custom_command(OUTPUT ${OUTNAME}.dxil.c
-        COMMAND file_to_c ${OUTNAME}.dxil ${TARGET_NAME}BlobDXIL ${OUTNAME}.dxil.c ${OUTNAME}.dxil.h
+        COMMAND ${FILE_TO_C_EXECUTABLE} ${OUTNAME}.dxil ${TARGET_NAME}BlobDXIL ${OUTNAME}.dxil.c ${OUTNAME}.dxil.h
         DEPENDS ${OUTNAME}.dxil file_to_c
         BYPRODUCTS ${OUTNAME}.dxil.h)
     target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.dxil.c)
@@ -149,7 +187,7 @@ function(build_shader_msl_impl TARGETOBJ FILENAME TARGET_NAME OUTNAME)
             COMMAND xcrun -sdk macosx metallib ${OUTNAME}.ir -o ${OUTNAME}.metallib
             DEPENDS ${OUTNAME}.ir)
     add_custom_command(OUTPUT ${OUTNAME}.metal.c
-            COMMAND file_to_c ${OUTNAME}.metallib ${TARGET_NAME}BlobMSL ${OUTNAME}.metal.c ${OUTNAME}.metal.h
+            COMMAND ${FILE_TO_C_EXECUTABLE} ${OUTNAME}.metallib ${TARGET_NAME}BlobMSL ${OUTNAME}.metal.c ${OUTNAME}.metal.h
             DEPENDS ${OUTNAME}.metallib file_to_c
             BYPRODUCTS ${OUTNAME}.metal.h)
     target_sources(${TARGETOBJ} PRIVATE ${OUTNAME}.metal.c)
@@ -243,7 +281,7 @@ function(preprocess_shader TARGETOBJ SHADERNAME)
     cmake_path(GET OUTNAME PARENT_PATH OUTPUT_DIR)
     preprocess(${FILENAME} ${OUTNAME}.rw ${DXC_COMMON_OPTS})
     add_custom_command(OUTPUT ${OUTNAME}.rw.c
-        COMMAND file_to_c ${OUTNAME}.rw ${TARGET_NAME}Text ${OUTNAME}.rw.c ${OUTNAME}.rw.h
+        COMMAND ${FILE_TO_C_EXECUTABLE} ${OUTNAME}.rw ${TARGET_NAME}Text ${OUTNAME}.rw.c ${OUTNAME}.rw.h
         DEPENDS ${OUTNAME}.rw file_to_c
         BYPRODUCTS ${OUTNAME}.rw.h)
     file(MAKE_DIRECTORY ${OUTPUT_DIR})
@@ -285,8 +323,13 @@ function(build_ray_shader TARGETOBJ SHADERNAME)
 endfunction()
 
 # [IJIM SDL3 port] SDL3 everywhere (was: SDL2 find_package / win32-deps SDL2).
-find_package(SDL3 REQUIRED)
+if(NOT TARGET SDL3::SDL3)
+    find_package(SDL3 REQUIRED)
+endif()
 get_target_property(SDL3_INCLUDE_DIRS SDL3::SDL3 INTERFACE_INCLUDE_DIRECTORIES)
+if(NOT SDL3_INCLUDE_DIRS AND DEFINED SDL3_SOURCE_DIR)
+    set(SDL3_INCLUDE_DIRS "${SDL3_SOURCE_DIR}/include")
+endif()
 if(NOT SDL3_INCLUDE_DIRS)
     find_path(SDL3_INCLUDE_DIRS SDL.h PATH_SUFFIXES SDL3 REQUIRED)
 endif()
@@ -468,12 +511,27 @@ if (WIN32)
         "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_dx12.cpp"
         "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_win32.cpp"
     )
-    target_link_libraries(rt64
-        delayimp.lib
-        D3D12
-        DXGI
-        Shcore.lib
-        ${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64/dxcompiler.lib)
+    # [IJIM pcWinDeploy mingw-xbuild] MinGW ld resolves -ldelayimp/-lshcore
+    # in its sysroot; MSVC keeps the upstream .lib names.
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # [IJIM pcWinDeploy mingw-xbuild] lowercase: MinGW sysroot import
+        # libs are libd3d12.a/libdxgi.a and ld is case-sensitive here.
+        target_link_libraries(rt64
+            delayimp
+            d3d12
+            d3dcompiler
+            dwmapi
+            dxgi
+            shcore
+            ${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64/dxcompiler.lib)
+    else()
+        target_link_libraries(rt64
+            delayimp.lib
+            D3D12
+            DXGI
+            Shcore.lib
+            ${PROJECT_SOURCE_DIR}/src/contrib/dxc/lib/x64/dxcompiler.lib)
+    endif()
 
     target_include_directories(rt64 PRIVATE ${zstd_SOURCE_DIR}/lib)
 endif()

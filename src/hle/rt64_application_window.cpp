@@ -6,11 +6,12 @@
 
 #include <cassert>
 #include <stdio.h>
-#include <SDL.h>
+/* [IJIM pcWinDeploy mingw-xbuild] SDL3 headers live under SDL3/. */
+#include <SDL3/SDL.h>
 
 #if defined(_WIN32)
-#   include <Windows.h>
-#   include <ShellScalingAPI.h>
+#   include <windows.h>
+#   include <shellscalingapi.h>
 #elif defined(__linux__)
 #   define Status int
 #   if !defined(RT64_SDL_WINDOW_VULKAN)

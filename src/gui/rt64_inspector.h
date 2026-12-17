@@ -8,7 +8,7 @@
 #include <filesystem>
 
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #endif
 
 #include "common/rt64_common.h"

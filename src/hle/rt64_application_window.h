@@ -6,7 +6,7 @@
 
 #include "common/rt64_plume.h"
 #ifdef _WIN32
-#include <Windows.h>
+#include <windows.h>
 #elif defined(__APPLE__)
 #include "apple/rt64_apple.h"
 #include "plume_apple.h"

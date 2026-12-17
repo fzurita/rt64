@@ -7,6 +7,12 @@
 #include <cstring>
 #include <unistd.h>
 
+/* [IJIM pcWinDeploy mingw-xbuild] gettid() is glibc-only; the fbResize
+ * trace lines below only need a thread id for correlation. */
+#if defined(_WIN32)
+#define gettid() ((long)GetCurrentThreadId())
+#endif
+
 #include "rt64_native_target.h"
 
 #include "gbi/rt64_f3d.h"

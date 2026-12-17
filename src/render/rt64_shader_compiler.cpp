@@ -9,17 +9,36 @@
 
 #include "common/rt64_common.h"
 
+/* [IJIM pcWinDeploy mingw-xbuild] MinGW GCC emits references to
+ * __mingw_uuidof<IDxc*>() specializations that are never instantiated
+ * for these vendored interfaces (link: undefined reference). Pass the
+ * IIDs explicitly under MinGW — values transcribed from the
+ * CROSS_PLATFORM_UUIDOF specs in contrib/dxc/inc/dxcapi.h. MSVC and
+ * other compilers keep __uuidof exactly as upstream. */
+#if defined(__MINGW32__)
+static const GUID IJIM_IID_IDxcCompiler = {0x8c210bf3, 0x011f, 0x4422, {0x8d, 0x70, 0x6f, 0x9a, 0xcb, 0x8d, 0xb6, 0x17}};
+static const GUID IJIM_IID_IDxcUtils = {0x4605c4cb, 0x2019, 0x492a, {0xad, 0xa4, 0x65, 0xf2, 0x0b, 0xb7, 0xd6, 0x7f}};
+static const GUID IJIM_IID_IDxcLinker = {0xf1b5be2a, 0x62dd, 0x4327, {0xa1, 0xc2, 0x42, 0xac, 0x1e, 0x1e, 0x78, 0xe6}};
+#define IJIM_UUIDOF_IDxcCompiler (IJIM_IID_IDxcCompiler)
+#define IJIM_UUIDOF_IDxcUtils (IJIM_IID_IDxcUtils)
+#define IJIM_UUIDOF_IDxcLinker (IJIM_IID_IDxcLinker)
+#else
+#define IJIM_UUIDOF_IDxcCompiler __uuidof(IDxcCompiler)
+#define IJIM_UUIDOF_IDxcUtils __uuidof(IDxcUtils)
+#define IJIM_UUIDOF_IDxcLinker __uuidof(IDxcLinker)
+#endif
+
 namespace RT64 {
     // ShaderCompiler
 
     ShaderCompiler::ShaderCompiler() {
-        HRESULT res = DxcCreateInstance(CLSID_DxcCompiler, __uuidof(IDxcCompiler), (void **)(&dxcCompiler));
+        HRESULT res = DxcCreateInstance(CLSID_DxcCompiler, IJIM_UUIDOF_IDxcCompiler, (void **)(&dxcCompiler));
         if (FAILED(res)) {
             fprintf(stderr, "DxcCreateInstance(DxcCompiler) failed with error code 0x%lX.\n", res);
             return;
         }
 
-        res = DxcCreateInstance(CLSID_DxcUtils, __uuidof(IDxcUtils), (void **)(&dxcUtils));
+        res = DxcCreateInstance(CLSID_DxcUtils, IJIM_UUIDOF_IDxcUtils, (void **)(&dxcUtils));
         if (FAILED(res)) {
             fprintf(stderr, "DxcCreateInstance(DxcUtils) failed with error code 0x%lX.\n", res);
             return;
@@ -102,7 +121,7 @@ namespace RT64 {
         const wchar_t **libraryBlobNames, uint32_t libraryBlobCount, IDxcBlob **shaderBlob) const 
     {
         IDxcLinker *dxcLinker = nullptr;
-        HRESULT res = DxcCreateInstance(CLSID_DxcLinker, __uuidof(IDxcLinker), (void **)(&dxcLinker));
+        HRESULT res = DxcCreateInstance(CLSID_DxcLinker, IJIM_UUIDOF_IDxcLinker, (void **)(&dxcLinker));
         if (FAILED(res)) {
             fprintf(stderr, "DxcCreateInstance(DxcLinker) failed with error code 0x%lX.\n", res);
             return;

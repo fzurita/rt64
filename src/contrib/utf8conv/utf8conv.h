@@ -43,7 +43,7 @@
 //
 
 #include <crtdbg.h>      // For _ASSERTE()
-#include <Windows.h>     // Win32 Platform SDK main header        
+#include <windows.h>     // Win32 Platform SDK main header        
 
 #include <limits>        // For std::numeric_limits
 #include <stdexcept>     // For std::overflow_error

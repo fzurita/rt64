@@ -8,7 +8,7 @@
 #   include <unistd.h>
 #   include <pwd.h>
 #elif defined(_WIN32)
-#   include <Shlobj.h>
+#   include <shlobj.h>
 #elif defined(__APPLE__)
 #   include "apple/rt64_apple.h"
 #endif

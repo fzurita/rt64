@@ -9,6 +9,11 @@
 #include <cstdlib>
 #include <unistd.h>
 
+/* [IJIM pcWinDeploy mingw-xbuild] gettid() is glibc-only (fbz traces). */
+#if defined(_WIN32)
+#define gettid() ((long)GetCurrentThreadId())
+#endif
+
 #include "gbi/rt64_f3d.h"
 #include "shared/rt64_fb_common.h"
 #include "shared/rt64_render_target_copy.h"

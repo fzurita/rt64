@@ -23,7 +23,9 @@ static unsigned bitScanForward64(uint64_t val) {
         __assume(0);
     }
 #endif
-#elif defined(__GNUC__) && (__GNUC__ >= 4) && defined(__LP64__)
+/* [IJIM pcWinDeploy mingw-xbuild] MinGW GCC defines neither __LP64__
+ * nor _LP64__ (probe-verified -dM); __x86_64__ is the x86_64 marker. */
+#elif defined(__GNUC__) && (__GNUC__ >= 4) && (defined(__LP64__) || defined(_LP64__) || defined(__x86_64__))
     return (unsigned)__builtin_ctzll(val);
 #elif defined(__ICCARM__)
     return (unsigned)__builtin_ctzll(val);

@@ -8,7 +8,7 @@
 #include <thread>
 
 #if defined(_WIN64)
-#   include <Windows.h>
+#   include <windows.h>
 #   include "utf8conv/utf8conv.h"
 #elif defined(__linux__)
 #   include <pthread.h>
