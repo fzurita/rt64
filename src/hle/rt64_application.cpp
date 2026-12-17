@@ -1004,4 +1004,14 @@ namespace RT64 {
     void Application::setFullScreen(bool fullscreen) {
         appWindow->setFullScreen(fullscreen);
     }
+
+    uint64_t Application::presentedFrameCount() const {
+        return presentQueue ? presentQueue->presentCount.load(std::memory_order_relaxed) : 0ull;
+    }
+
+    uint32_t Application::detectedRefreshRate() const {
+        if (!sharedQueueResources) return 0u;
+        const std::scoped_lock lock(sharedQueueResources->configurationMutex);
+        return sharedQueueResources->swapChainRate;
+    }
 };

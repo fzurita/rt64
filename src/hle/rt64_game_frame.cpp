@@ -55,6 +55,13 @@ namespace RT64 {
         const Workload &cmpWorkload = workloadQueue.workloads[firstProj.workloadIndex];
         const FramebufferPair &cmpFbPair = cmpWorkload.fbPairs[firstProj.fbPairIndex];
         const Projection &cmpProj = cmpFbPair.projections[firstProj.projectionIndex];
+        const uint32_t cmpGroupIdx = cmpWorkload.drawData.viewProjTransformGroups[cmpProj.transformsIndex];
+        const uint32_t fbGroupIdx = workload.drawData.viewProjTransformGroups[fbProj.transformsIndex];
+        const uint32_t cmpId = cmpWorkload.drawData.transformGroups[cmpGroupIdx].matrixId;
+        const uint32_t fbId = workload.drawData.transformGroups[fbGroupIdx].matrixId;
+        if (cmpId != fbId) {
+            return false;
+        }
         const interop::float4x4 &cmpViewMatrix = cmpWorkload.drawData.viewTransforms[cmpProj.transformsIndex];
         const interop::float4x4 &fbViewMatrix = workload.drawData.viewTransforms[fbProj.transformsIndex];
         const float viewMatrixDiff = matrixDifference(cmpViewMatrix, fbViewMatrix);
@@ -331,17 +338,49 @@ namespace RT64 {
         thread_local std::vector<MatchCandidate> matchCandidates;
         thread_local std::vector<bool> curScenesMatched;
         thread_local std::vector<bool> prevScenesMatched;
+        thread_local std::unordered_map<uint32_t, std::vector<uint32_t>> prevIdScenes;
+        auto sceneMatrixId = [&](const std::vector<GameScene> &scenes, uint32_t idx) -> uint32_t {
+            const GameIndices::Projection firstProj = scenes[idx].projections[0];
+            const Workload &wl = workloadQueue.workloads[firstProj.workloadIndex];
+            const FramebufferPair &fbp = wl.fbPairs[firstProj.fbPairIndex];
+            const Projection &proj = fbp.projections[firstProj.projectionIndex];
+            const uint32_t grpIdx = wl.drawData.viewProjTransformGroups[proj.transformsIndex];
+            return wl.drawData.transformGroups[grpIdx].matrixId;
+        };
         auto matchScenes = [&](const std::vector<GameScene> &curScenes, const std::vector<GameScene> &prevScenes) {
-            // Find the scenes that are the closest match possible.
+            curScenesMatched.clear();
+            prevScenesMatched.clear();
+            curScenesMatched.resize(curScenes.size());
+            prevScenesMatched.resize(prevScenes.size());
+
+            // [IJIM highFPS] Pass 1: scenes carrying an explicit matrixId match
+            // strictly by exact matrixId so per-bone/per-object projections never
+            // cross-match across frames during fast motion (e.g. jumps).
+            prevIdScenes.clear();
+            for (uint32_t j = 0; j < prevScenes.size(); j++) {
+                const uint32_t prevId = sceneMatrixId(prevScenes, j);
+                if ((prevId != G_EX_ID_AUTO) && (prevId != G_EX_ID_IGNORE)) {
+                    prevIdScenes[prevId].push_back(j);
+                }
+            }
+
             matchCandidates.clear();
             for (uint32_t i = 0; i < curScenes.size(); i++) {
+                const uint32_t curId = sceneMatrixId(curScenes, i);
+                if ((curId == G_EX_ID_AUTO) || (curId == G_EX_ID_IGNORE)) {
+                    continue;
+                }
+                auto it = prevIdScenes.find(curId);
+                if (it == prevIdScenes.end()) {
+                    continue;
+                }
                 const GameIndices::Projection curFirstProj = curScenes[i].projections[0];
                 const Workload &curWorkload = workloadQueue.workloads[curFirstProj.workloadIndex];
                 const FramebufferPair &curFbPair = curWorkload.fbPairs[curFirstProj.fbPairIndex];
                 const Projection &curProj = curFbPair.projections[curFirstProj.projectionIndex];
                 const hlslpp::float4x4 &curViewTransform = curWorkload.drawData.viewTransforms[curProj.transformsIndex];
                 const hlslpp::float4x4 &curProjTransform = curWorkload.drawData.projTransforms[curProj.transformsIndex];
-                for (uint32_t j = 0; j < prevScenes.size(); j++) {
+                for (uint32_t j : it->second) {
                     const GameIndices::Projection prevFirstProj = prevScenes[j].projections[0];
                     const Workload &prevWorkload = workloadQueue.workloads[prevFirstProj.workloadIndex];
                     const FramebufferPair &prevFbPair = prevWorkload.fbPairs[prevFirstProj.fbPairIndex];
@@ -352,20 +391,47 @@ namespace RT64 {
                 }
             }
 
-            curScenesMatched.clear();
-            prevScenesMatched.clear();
-            curScenesMatched.resize(curScenes.size());
-            prevScenesMatched.resize(prevScenes.size());
             std::stable_sort(matchCandidates.begin(), matchCandidates.end());
             for (const MatchCandidate &candidate : matchCandidates) {
-                if (curScenesMatched[candidate.curIndex]) {
+                if (curScenesMatched[candidate.curIndex] || prevScenesMatched[candidate.prevIndex]) {
                     continue;
                 }
+                matchScene(workloadQueue, prevFrame, curScenes[candidate.curIndex], prevScenes[candidate.prevIndex], workloadsModified, tileInterpolationUsed, lookAtInterpolationUsed);
+                curScenesMatched[candidate.curIndex] = true;
+                prevScenesMatched[candidate.prevIndex] = true;
+            }
 
-                if (prevScenesMatched[candidate.prevIndex]) {
+            // Pass 2: find the closest match for remaining G_EX_ID_AUTO scenes only.
+            matchCandidates.clear();
+            for (uint32_t i = 0; i < curScenes.size(); i++) {
+                if (curScenesMatched[i] || (sceneMatrixId(curScenes, i) != G_EX_ID_AUTO)) {
                     continue;
                 }
+                const GameIndices::Projection curFirstProj = curScenes[i].projections[0];
+                const Workload &curWorkload = workloadQueue.workloads[curFirstProj.workloadIndex];
+                const FramebufferPair &curFbPair = curWorkload.fbPairs[curFirstProj.fbPairIndex];
+                const Projection &curProj = curFbPair.projections[curFirstProj.projectionIndex];
+                const hlslpp::float4x4 &curViewTransform = curWorkload.drawData.viewTransforms[curProj.transformsIndex];
+                const hlslpp::float4x4 &curProjTransform = curWorkload.drawData.projTransforms[curProj.transformsIndex];
+                for (uint32_t j = 0; j < prevScenes.size(); j++) {
+                    if (prevScenesMatched[j] || (sceneMatrixId(prevScenes, j) != G_EX_ID_AUTO)) {
+                        continue;
+                    }
+                    const GameIndices::Projection prevFirstProj = prevScenes[j].projections[0];
+                    const Workload &prevWorkload = workloadQueue.workloads[prevFirstProj.workloadIndex];
+                    const FramebufferPair &prevFbPair = prevWorkload.fbPairs[prevFirstProj.fbPairIndex];
+                    const Projection &prevProj = prevFbPair.projections[prevFirstProj.projectionIndex];
+                    const hlslpp::float4x4 &prevViewTransform = prevWorkload.drawData.viewTransforms[prevProj.transformsIndex];
+                    const hlslpp::float4x4 &prevProjTransform = prevWorkload.drawData.projTransforms[prevProj.transformsIndex];
+                    matchCandidates.emplace_back(i, j, matrixDifference(curViewTransform, prevViewTransform) + matrixDifference(curProjTransform, prevProjTransform));
+                }
+            }
 
+            std::stable_sort(matchCandidates.begin(), matchCandidates.end());
+            for (const MatchCandidate &candidate : matchCandidates) {
+                if (curScenesMatched[candidate.curIndex] || prevScenesMatched[candidate.prevIndex]) {
+                    continue;
+                }
                 matchScene(workloadQueue, prevFrame, curScenes[candidate.curIndex], prevScenes[candidate.prevIndex], workloadsModified, tileInterpolationUsed, lookAtInterpolationUsed);
                 curScenesMatched[candidate.curIndex] = true;
                 prevScenesMatched[candidate.prevIndex] = true;

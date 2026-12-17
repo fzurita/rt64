@@ -45,14 +45,42 @@ namespace RT64 {
         v = hlslpp::float4x4::identity();
         p = hlslpp::float4x4::identity();
 
-        p[2][3] = -1.0f;
         p[3][3] = 0.0f;
-        v[0][2] = -vp[0][3];
-        v[1][2] = -vp[1][3];
-        v[2][2] = -vp[2][3];
-        v[3][2] = -vp[3][3];
+        const float rawZ0 = -vp[0][3];
+        const float rawZ1 = -vp[1][3];
+        const float rawZ2 = -vp[2][3];
+        const float rawZ3 = -vp[3][3];
 
-        p[2][2] = vp[0][2] / v[0][2];
+        // [IJIM highFPS] Factor out uniform model scale carried in column 3
+        // (e.g. Factor5 Naboo pre-multiplied bone MVPs with scale 1/16) so that
+        // the decomposed view matrix v has an orthonormal 3x3 rotation without
+        // 16:1 Z-axis squash/shear during quaternion SLERP, while v * p == vp
+        // remains exact and fovFromProj recovers the true camera FOV.
+        const float sz = sqrtf(sqr(rawZ0) + sqr(rawZ1) + sqr(rawZ2));
+        if (sz <= 1e-6f) {
+            v = hlslpp::float4x4::identity();
+            p = vp;
+            return;
+        }
+        p[2][3] = -sz;
+        v[0][2] = rawZ0 / sz;
+        v[1][2] = rawZ1 / sz;
+        v[2][2] = rawZ2 / sz;
+        v[3][2] = rawZ3 / sz;
+
+        // [IJIM highFPS] Pick the largest-magnitude axis component so axis-aligned
+        // world/camera matrices with v[0][2] == 0 do not divide by zero and fall
+        // back to identity view (which would disable interpolation on that frame).
+        const float absV0 = fabsf(v[0][2]);
+        const float absV1 = fabsf(v[1][2]);
+        const float absV2 = fabsf(v[2][2]);
+        if (absV1 >= absV0 && absV1 >= absV2 && absV1 > 1e-6f) {
+            p[2][2] = vp[1][2] / v[1][2];
+        } else if (absV2 >= absV0 && absV2 >= absV1 && absV2 > 1e-6f) {
+            p[2][2] = vp[2][2] / v[2][2];
+        } else {
+            p[2][2] = vp[0][2] / v[0][2];
+        }
         p[3][2] = vp[3][2] - p[2][2] * v[3][2];
 
         p[0][0] = sqrtf(sqr(vp[0][0]) + sqr(vp[1][0]) + sqr(vp[2][0]));

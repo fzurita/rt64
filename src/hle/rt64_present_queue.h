@@ -61,6 +61,7 @@ namespace RT64 {
         std::unique_ptr<RenderBuffer> offlineReadbackBuffer;
         uint64_t offlineReadbackBufferSize = 0;
         ProfilingTimer presentProfiler = ProfilingTimer(120);
+        std::atomic<uint64_t> presentCount{0};
         Timestamp presentTimestamp;
         VIHistory viHistory;
 

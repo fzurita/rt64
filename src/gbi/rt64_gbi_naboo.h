@@ -11,5 +11,9 @@ namespace RT64 {
         void setup(GBI *gbi);
         void beginTask(State *state, uint32_t startPhys, DisplayList **dl);
         bool checkChunkBoundary(State *state, DisplayList **dl);
+        void setMatrixTag(uint32_t phys, uint32_t matrixId);
+        uint32_t setCameraSegment(uint32_t camId, const float *view16, const float *proj16);
+        void setMatrixSplit(uint32_t phys, uint32_t matrixId, uint32_t camSlot,
+                            const float *model16, bool isWorldOffset);
     };
 };

@@ -25,6 +25,7 @@
 #include <cstring>
 #include <unordered_map>
 
+#include "../include/rt64_extended_gbi.h"
 #include "common/rt64_common.h"
 #include "rt64_f3d.h"
 #include "rt64_gbi_f3d.h"
@@ -79,6 +80,208 @@ namespace RT64 {
         static hlslpp::float4x4 mtxVtxGen = hlslpp::float4x4::identity();
         static uint32_t mtxVtxGenAddr = 0;
         static int32_t mtxStAdjust[16] = {};
+
+        // [IJIM highFPS] Track the last primary matrix loaded by 0x0105C03F so
+        // non-split world vertex offsets (fallback path) can fold DMEM 0x128..0x12C
+        // into the matrix, and split 3D segments can share one camera Projection
+        // (view * proj) while keeping each object/bone's true world-space modelMatrix
+        // in RT64 worldTransforms (eliminating ZMODE_DEC shadow flicker on camera move).
+        static hlslpp::float4x4 curBaseMvp = hlslpp::float4x4::identity();
+        static uint32_t curBaseMvpPhys = 0;
+        static bool curBaseMvpValid = false;
+        static int16_t curFoldedOff[3] = { 0, 0, 0 };
+
+        struct NabooCamEntry {
+            uint32_t camSeq = 0;
+            uint32_t camId = G_EX_ID_AUTO;
+            float view[16] = {};
+            float proj[16] = {};
+        };
+        static constexpr uint32_t NABOO_CAM_SLOTS = 256u;
+        static NabooCamEntry nabooCams[NABOO_CAM_SLOTS] = {};
+        static uint32_t nabooCamNextSeq = 1u;
+
+        struct NabooMtxEntry {
+            uint32_t matrixId = 0;
+            uint32_t camSlot = 0;
+            uint8_t hasSplit = 0;
+            uint8_t isWorldOffset = 0;
+            float model[16] = {};
+        };
+        // Direct-mapped sideband table mapping 64-byte aligned RDRAM matrix physical
+        // addresses -> stable RT64 TransformGroup matrixId + optional split M_world/cam.
+        static constexpr uint32_t NABOO_MTX_TAG_SLOTS = 0x20000u; // 8 MiB / 64 B
+        static NabooMtxEntry nabooMtxTags[NABOO_MTX_TAG_SLOTS] = {};
+
+        static bool curSplitActive = false;
+        static uint32_t curSplitCamSlot = 0;
+        static bool curSplitIsWorldOffset = false;
+        static uint32_t curPendingSplitPhys = 0;
+        static uint32_t curPendingSplitId = 0;
+        static int cacheWorkloadCursor = -1;
+        static size_t cacheWorldCount = 0;
+        static std::unordered_map<uint32_t, std::pair<uint16_t, uint32_t>> taskWorldIdxCache;
+
+        static inline hlslpp::float4x4 float16ToMatrix(const float m[16]) {
+            return hlslpp::float4x4(
+                m[0],  m[1],  m[2],  m[3],
+                m[4],  m[5],  m[6],  m[7],
+                m[8],  m[9],  m[10], m[11],
+                m[12], m[13], m[14], m[15]
+            );
+        }
+
+        uint32_t setCameraSegment(uint32_t camId, const float *view16, const float *proj16) {
+            uint32_t seq = nabooCamNextSeq++;
+            if (seq == 0u) {
+                seq = nabooCamNextSeq++;
+            }
+            NabooCamEntry &c = nabooCams[seq & (NABOO_CAM_SLOTS - 1u)];
+            c.camSeq = seq;
+            c.camId = camId;
+            memcpy(c.view, view16, 16 * sizeof(float));
+            memcpy(c.proj, proj16, 16 * sizeof(float));
+            return seq;
+        }
+
+        void setMatrixTag(uint32_t phys, uint32_t matrixId) {
+            const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
+            if (slot < NABOO_MTX_TAG_SLOTS) {
+                NabooMtxEntry &e = nabooMtxTags[slot];
+                e.matrixId = matrixId;
+                e.hasSplit = 0;
+                e.isWorldOffset = 0;
+            }
+        }
+
+        void setMatrixSplit(uint32_t phys, uint32_t matrixId, uint32_t camSlot,
+                            const float *model16, bool isWorldOffset) {
+            const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
+            if (slot < NABOO_MTX_TAG_SLOTS) {
+                NabooMtxEntry &e = nabooMtxTags[slot];
+                e.matrixId = matrixId;
+                e.camSlot = camSlot;
+                e.hasSplit = 1;
+                e.isWorldOffset = isWorldOffset ? 1u : 0u;
+                memcpy(e.model, model16, 16 * sizeof(float));
+            }
+        }
+
+        static inline const NabooMtxEntry *lookupMatrixEntry(uint32_t phys) {
+            const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
+            if (slot < NABOO_MTX_TAG_SLOTS) {
+                return &nabooMtxTags[slot];
+            }
+            return nullptr;
+        }
+
+        static inline uint32_t lookupMatrixTag(uint32_t phys) {
+            const NabooMtxEntry *e = lookupMatrixEntry(phys);
+            if (e != nullptr) {
+                const uint32_t id = e->matrixId;
+                if (id != 0u && id != G_EX_ID_AUTO && id != G_EX_ID_IGNORE) {
+                    return id;
+                }
+            }
+            return G_EX_ID_AUTO;
+        }
+
+        static inline void setNabooViewProjGroupId(RSP *rsp, uint32_t id) {
+            TransformGroup &tg = rsp->extended.viewProjMatrixIdStack[rsp->extended.viewProjMatrixIdStackSize - 1];
+            if (id != 0u && id != G_EX_ID_AUTO && id != G_EX_ID_IGNORE) {
+                tg = TransformGroup();
+                tg.matrixId = id;
+                tg.decompose = true;
+                tg.positionInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.rotationInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.scaleInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.skewInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.perspectiveInterpolation = G_EX_COMPONENT_INTERPOLATE;
+            } else {
+                tg = TransformGroup();
+            }
+            rsp->extended.viewProjMatrixIdStackChanged = true;
+        }
+
+        static inline void setNabooViewProjGroup(RSP *rsp, uint32_t phys) {
+            setNabooViewProjGroupId(rsp, lookupMatrixTag(phys));
+        }
+
+        static inline void setNabooModelGroupId(RSP *rsp, uint32_t id) {
+            TransformGroup &tg = rsp->extended.modelMatrixIdStack[rsp->extended.modelMatrixIdStackSize - 1];
+            if (id != 0u && id != G_EX_ID_AUTO && id != G_EX_ID_IGNORE) {
+                tg = TransformGroup();
+                tg.matrixId = id;
+                tg.decompose = true;
+                tg.positionInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.rotationInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.scaleInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.skewInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.perspectiveInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.vertexInterpolation = G_EX_COMPONENT_SKIP;
+                tg.texcoordInterpolation = G_EX_COMPONENT_SKIP;
+                tg.ordering = G_EX_ORDER_LINEAR;
+            } else {
+                tg = TransformGroup();
+            }
+            rsp->extended.modelMatrixIdStackChanged = true;
+        }
+
+        static inline void validateWorldIdxCache(State *state) {
+            const int wlCur = state->ext.workloadQueue->writeCursor;
+            const size_t wCount = state->ext.workloadQueue->workloads[wlCur].drawData.worldTransforms.size();
+            if (wlCur != cacheWorkloadCursor || wCount < cacheWorldCount || wCount <= 1u) {
+                taskWorldIdxCache.clear();
+                cacheWorkloadCursor = wlCur;
+                cacheWorldCount = wCount;
+            }
+        }
+
+        static inline void bindNabooSplitModel(State *state, uint32_t phys, const NabooMtxEntry &e) {
+            RSP *rsp = state->rsp.get();
+            validateWorldIdxCache(state);
+            const int wlCur = state->ext.workloadQueue->writeCursor;
+            const DrawData &dd = state->ext.workloadQueue->workloads[wlCur].drawData;
+            const hlslpp::float4x4 modelMtx = float16ToMatrix(e.model);
+
+            auto it = taskWorldIdxCache.find(phys);
+            if (it != taskWorldIdxCache.end() &&
+                it->second.first < dd.worldTransforms.size() &&
+                it->second.second == e.matrixId) {
+                const int mIdx = rsp->modelMatrixStackSize - 1;
+                rsp->modelMatrixStack[mIdx] = modelMtx;
+                rsp->modelMatrixSegmentedAddressStack[mIdx] = phys;
+                rsp->modelMatrixPhysicalAddressStack[mIdx] = phys;
+                rsp->curTransformIndex = it->second.first;
+                rsp->computeModelViewProj();
+                curPendingSplitPhys = 0;
+                curPendingSplitId = 0;
+                return;
+            }
+
+            setNabooModelGroupId(rsp, e.matrixId);
+            rsp->matrixCommon(modelMtx, phys, uint8_t(rsp->loadMask));
+            curPendingSplitPhys = phys;
+            curPendingSplitId = e.matrixId;
+        }
+
+        static inline void mergeActiveScissor(State *state, int projIdx) {
+            if (projIdx < 0 || state->rdp->scissorStackSize <= 0) {
+                return;
+            }
+            const FixedRect &curScissor = state->rdp->scissorRectStack[state->rdp->scissorStackSize - 1];
+            if (curScissor.isNull()) {
+                return;
+            }
+            const int wlCur = state->ext.workloadQueue->writeCursor;
+            Workload &wl = state->ext.workloadQueue->workloads[wlCur];
+            if (wl.fbPairCount > 0) {
+                FramebufferPair &fbp = wl.fbPairs[wl.fbPairCount - 1];
+                if (static_cast<uint32_t>(projIdx) < fbp.projectionCount) {
+                    fbp.projections[projIdx].scissorRect.merge(curScissor);
+                }
+            }
+        }
 
         static uint32_t particleClock = 0;
         static std::unordered_map<uint32_t, unsigned> moveWordSeen;
@@ -196,6 +399,16 @@ namespace RT64 {
             // IJ ucode 0x1d60..0x1dbc task-init state.
             f5dlDepth = 0;
             pendingCall = 0;
+            curBaseMvpValid = false;
+            curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
+            curSplitActive = false;
+            curSplitCamSlot = 0;
+            curSplitIsWorldOffset = false;
+            curPendingSplitPhys = 0;
+            curPendingSplitId = 0;
+            taskWorldIdxCache.clear();
+            cacheWorkloadCursor = -1;
+            cacheWorldCount = 0;
             wr32(0x11C, 0);
             wr32(0x128, 0);
             wr32(0x12C, 0);
@@ -247,6 +460,7 @@ namespace RT64 {
             const int workloadCursor = state->ext.workloadQueue->writeCursor;
             Workload &workload = state->ext.workloadQueue->workloads[workloadCursor];
             DrawData &drawData = workload.drawData;
+            validateWorldIdxCache(state);
 
             if (rsp->extended.modelMatrixIdStackChanged) {
                 const int stackIndex = rsp->extended.modelMatrixIdStackSize - 1;
@@ -269,7 +483,13 @@ namespace RT64 {
                     rsp->modelMatrixSegmentedAddressStack[rsp->modelMatrixStackSize - 1]);
                 drawData.worldTransformPhysicalAddresses.emplace_back(physicalAddress);
                 drawData.worldTransformVertexIndices.emplace_back(drawData.vertexCount());
+                if (curPendingSplitPhys != 0u && curPendingSplitId != 0u) {
+                    taskWorldIdxCache[curPendingSplitPhys] = { rsp->curTransformIndex, curPendingSplitId };
+                    curPendingSplitPhys = 0u;
+                    curPendingSplitId = 0u;
+                }
             }
+            cacheWorldCount = drawData.worldTransforms.size();
 
             if ((rsp->projectionIndex < 0) || rsp->projectionMatrixChanged ||
                 rsp->viewportChanged || drawData.viewTransforms.empty()) {
@@ -422,6 +642,28 @@ namespace RT64 {
             }
         }
 
+        static inline void applyWorldVertexOffsetToMatrix(State *state, int16_t sx0, int16_t sy0, int16_t sz0) {
+            if (!curBaseMvpValid) {
+                return;
+            }
+            if (sx0 == curFoldedOff[0] && sy0 == curFoldedOff[1] && sz0 == curFoldedOff[2]) {
+                return;
+            }
+            curFoldedOff[0] = sx0;
+            curFoldedOff[1] = sy0;
+            curFoldedOff[2] = sz0;
+            hlslpp::float4x4 shifted = curBaseMvp;
+            if (sx0 != 0 || sy0 != 0 || sz0 != 0) {
+                shifted[3] = curBaseMvp[3] +
+                             float(sx0) * curBaseMvp[0] +
+                             float(sy0) * curBaseMvp[1] +
+                             float(sz0) * curBaseMvp[2];
+            }
+            setNabooViewProjGroup(state->rsp.get(), curBaseMvpPhys);
+            state->rsp->matrixCommon(shifted, curBaseMvpPhys,
+                                     uint8_t(state->rsp->projMask | state->rsp->loadMask));
+        }
+
         static void adjustVtx(State *state, uint32_t w0, uint32_t w1) {
             const uint32_t dmemAddr = (w0 >> 8) & 0xFFFu;
             uint32_t n = (w1 >> 24) & 0x7Fu;
@@ -432,8 +674,15 @@ namespace RT64 {
             const uint16_t x0 = hasOffset ? rd16(0x128) : 0u;
             const uint16_t y0 = hasOffset ? rd16(0x12A) : 0u;
             const uint16_t z0 = hasOffset ? rd16(0x12C) : 0u;
+            const int16_t sx0 = static_cast<int16_t>(x0);
+            const int16_t sy0 = static_cast<int16_t>(y0);
+            const int16_t sz0 = static_cast<int16_t>(z0);
 
+            if (!curSplitActive) {
+                applyWorldVertexOffsetToMatrix(state, sx0, sy0, sz0);
+            }
             ensureTransformAndProjection(state);
+            mergeActiveScissor(state, state->rsp->projectionIndex);
 
             for (uint32_t i = 0; i < n; ++i) {
                 const uint32_t off = dmemAddr + i * 8u;
@@ -441,7 +690,10 @@ namespace RT64 {
                 const int16_t x = static_cast<int16_t>(uint16_t(rd16LE(off + 0)) + x0);
                 const int16_t y = static_cast<int16_t>(uint16_t(rd16LE(off + 2)) + y0);
                 const int16_t z = static_cast<int16_t>(uint16_t(rd16LE(off + 4)) + z0);
-                storeNabooVertex(state, i, float(x), float(y), float(z));
+                storeNabooVertex(state, i,
+                                 float(x) - float(sx0),
+                                 float(y) - float(sy0),
+                                 float(z) - float(sz0));
             }
         }
 
@@ -455,8 +707,15 @@ namespace RT64 {
             const uint16_t x0 = rd16(0x128);
             const uint16_t y0 = rd16(0x12A);
             const uint16_t z0 = rd16(0x12C);
+            const int16_t sx0 = static_cast<int16_t>(x0);
+            const int16_t sy0 = static_cast<int16_t>(y0);
+            const int16_t sz0 = static_cast<int16_t>(z0);
 
+            if (!curSplitActive) {
+                applyWorldVertexOffsetToMatrix(state, sx0, sy0, sz0);
+            }
             ensureTransformAndProjection(state);
+            mergeActiveScissor(state, state->rsp->projectionIndex);
 
             for (uint32_t i = 0; i < n; ++i) {
                 if (dmemAddr + i * 2u + 2u > 0x1000u) break;
@@ -468,7 +727,10 @@ namespace RT64 {
                 const int16_t x = static_cast<int16_t>(uint16_t(xyz[0]) + x0);
                 const int16_t y = static_cast<int16_t>(uint16_t(xyz[1]) + y0);
                 const int16_t z = static_cast<int16_t>(uint16_t(xyz[2]) + z0);
-                storeNabooVertex(state, i, float(x), float(y), float(z));
+                storeNabooVertex(state, i,
+                                 float(x) - float(sx0),
+                                 float(y) - float(sy0),
+                                 float(z) - float(sz0));
             }
         }
 
@@ -479,21 +741,95 @@ namespace RT64 {
             if (mask == 0) return;
 
             RSP *rsp = state->rsp.get();
+            const NabooMtxEntry *eB = lookupMatrixEntry(mtxVtxGenAddr);
+            if (curSplitActive && eB != nullptr && eB->hasSplit && eB->camSlot == curSplitCamSlot) {
+                // Fast native path: both bones share the exact same camera Projection;
+                // only swap modelMatrixStack / worldIdx for the secondary bone!
+                const int mIdx = rsp->modelMatrixStackSize - 1;
+                const int midIdx = rsp->extended.modelMatrixIdStackSize - 1;
+                const hlslpp::float4x4 savedModel = rsp->modelMatrixStack[mIdx];
+                const uint32_t savedModelSeg = rsp->modelMatrixSegmentedAddressStack[mIdx];
+                const uint32_t savedModelPhys = rsp->modelMatrixPhysicalAddressStack[mIdx];
+                const hlslpp::float4x4 savedMVP = rsp->modelViewProjMatrix;
+                const uint16_t savedTransformIdx = rsp->curTransformIndex;
+                const bool savedMVPChanged = rsp->modelViewProjChanged;
+                const TransformGroup savedModelGroup = rsp->extended.modelMatrixIdStack[midIdx];
+                const bool savedModelGroupChanged = rsp->extended.modelMatrixIdStackChanged;
+                const int savedCurModelGroupIdx = rsp->extended.curModelMatrixIdGroupIndex;
+                const uint32_t savedPendingPhys = curPendingSplitPhys;
+                const uint32_t savedPendingId = curPendingSplitId;
+
+                bindNabooSplitModel(state, mtxVtxGenAddr, *eB);
+                ensureTransformAndProjection(state);
+                mergeActiveScissor(state, rsp->projectionIndex);
+
+                for (uint32_t i = 0; i < 32; ++i) {
+                    if ((mask & (1u << i)) == 0) continue;
+                    const uint32_t off = 0x170u + i * 8u;
+                    const int16_t x = rds16LE(off + 0);
+                    const int16_t y = rds16LE(off + 2);
+                    const int16_t z = rds16LE(off + 4);
+                    storeNabooVertex(state, i, float(x), float(y), float(z));
+                }
+
+                rsp->modelMatrixStack[mIdx] = savedModel;
+                rsp->modelMatrixSegmentedAddressStack[mIdx] = savedModelSeg;
+                rsp->modelMatrixPhysicalAddressStack[mIdx] = savedModelPhys;
+                rsp->modelViewProjMatrix = savedMVP;
+                rsp->curTransformIndex = savedTransformIdx;
+                rsp->modelViewProjChanged = savedMVPChanged;
+                rsp->extended.modelMatrixIdStack[midIdx] = savedModelGroup;
+                rsp->extended.modelMatrixIdStackChanged = savedModelGroupChanged;
+                rsp->extended.curModelMatrixIdGroupIndex = savedCurModelGroupIdx;
+                curPendingSplitPhys = savedPendingPhys;
+                curPendingSplitId = savedPendingId;
+                return;
+            }
+
             const int pIdx = rsp->projectionMatrixStackSize - 1;
+            const int idIdx = rsp->extended.viewProjMatrixIdStackSize - 1;
+            const int mIdx = rsp->modelMatrixStackSize - 1;
+            const int midIdx = rsp->extended.modelMatrixIdStackSize - 1;
             const hlslpp::float4x4 savedView = rsp->viewMatrixStack[pIdx];
             const hlslpp::float4x4 savedProj = rsp->projMatrixStack[pIdx];
             const hlslpp::float4x4 savedVP   = rsp->viewProjMatrixStack[pIdx];
             const hlslpp::float4x4 savedInvVP = rsp->invViewProjMatrixStack[pIdx];
+            const hlslpp::float4x4 savedModel = rsp->modelMatrixStack[mIdx];
+            const uint32_t savedModelSeg = rsp->modelMatrixSegmentedAddressStack[mIdx];
+            const uint32_t savedModelPhys = rsp->modelMatrixPhysicalAddressStack[mIdx];
             const hlslpp::float4x4 savedMVP  = rsp->modelViewProjMatrix;
             const uint32_t savedSeg = rsp->projectionMatrixSegmentedAddressStack[pIdx];
             const uint32_t savedPhys = rsp->projectionMatrixPhysicalAddressStack[pIdx];
             const uint16_t savedCurVP = rsp->curViewProjIndex;
+            const uint16_t savedTransformIdx = rsp->curTransformIndex;
+            const int savedProjIdx = rsp->projectionIndex;
             const bool savedVPChanged = rsp->projectionMatrixChanged;
             const bool savedVPInv = rsp->projectionMatrixInversed;
             const bool savedMVPChanged = rsp->modelViewProjChanged;
+            const TransformGroup savedProjGroup = rsp->extended.viewProjMatrixIdStack[idIdx];
+            const bool savedProjGroupChanged = rsp->extended.viewProjMatrixIdStackChanged;
+            const int savedCurProjGroupIdx = rsp->extended.curViewProjMatrixIdGroupIndex;
+            const TransformGroup savedModelGroup = rsp->extended.modelMatrixIdStack[midIdx];
+            const bool savedModelGroupChanged = rsp->extended.modelMatrixIdStackChanged;
+            const int savedCurModelGroupIdx = rsp->extended.curModelMatrixIdGroupIndex;
+            const uint32_t savedPendingPhys = curPendingSplitPhys;
+            const uint32_t savedPendingId = curPendingSplitId;
 
+            if (curSplitActive) {
+                setNabooModelGroupId(rsp, G_EX_ID_AUTO);
+                rsp->matrixCommon(hlslpp::float4x4::identity(), 0, uint8_t(rsp->loadMask));
+                curPendingSplitPhys = 0u;
+                curPendingSplitId = 0u;
+            }
+            setNabooViewProjGroup(rsp, mtxVtxGenAddr);
             rsp->matrixCommon(mtxVtxGen, mtxVtxGenAddr, uint8_t(rsp->projMask | rsp->loadMask));
             ensureTransformAndProjection(state);
+            // [IJIM highFPS] Ensure BOTH primary and secondary bone projections
+            // carry a non-null scissorRect so ProjectionProcessor interpolates
+            // and aspect-adjusts both bones of every 2-bone skinned triangle in
+            // lockstep (State::flush appends draw calls to the latest projection).
+            mergeActiveScissor(state, savedProjIdx);
+            mergeActiveScissor(state, rsp->projectionIndex);
 
             // Retail ov_18 (1dd8-1dfc) transforms DMEM 0x170 directly without DMEM 0x128 offset.
             for (uint32_t i = 0; i < 32; ++i) {
@@ -509,13 +845,25 @@ namespace RT64 {
             rsp->projMatrixStack[pIdx] = savedProj;
             rsp->viewProjMatrixStack[pIdx] = savedVP;
             rsp->invViewProjMatrixStack[pIdx] = savedInvVP;
+            rsp->modelMatrixStack[mIdx] = savedModel;
+            rsp->modelMatrixSegmentedAddressStack[mIdx] = savedModelSeg;
+            rsp->modelMatrixPhysicalAddressStack[mIdx] = savedModelPhys;
             rsp->modelViewProjMatrix = savedMVP;
             rsp->projectionMatrixSegmentedAddressStack[pIdx] = savedSeg;
             rsp->projectionMatrixPhysicalAddressStack[pIdx] = savedPhys;
             rsp->curViewProjIndex = savedCurVP;
+            rsp->curTransformIndex = savedTransformIdx;
             rsp->projectionMatrixChanged = savedVPChanged;
             rsp->projectionMatrixInversed = savedVPInv;
             rsp->modelViewProjChanged = savedMVPChanged;
+            rsp->extended.viewProjMatrixIdStack[idIdx] = savedProjGroup;
+            rsp->extended.viewProjMatrixIdStackChanged = savedProjGroupChanged;
+            rsp->extended.curViewProjMatrixIdGroupIndex = savedCurProjGroupIdx;
+            rsp->extended.modelMatrixIdStack[midIdx] = savedModelGroup;
+            rsp->extended.modelMatrixIdStackChanged = savedModelGroupChanged;
+            rsp->extended.curModelMatrixIdGroupIndex = savedCurModelGroupIdx;
+            curPendingSplitPhys = savedPendingPhys;
+            curPendingSplitId = savedPendingId;
         }
 
         // ---- Color / Lighting pipeline (all DMEM 0x480 & 0xD40 colors are raw linear RGBA) ----
@@ -819,9 +1167,48 @@ namespace RT64 {
                 } else if (w0 == 0x0105C03Fu) {
                     const uint32_t phys = w1 & 0xFFFFFFu;
                     if (phys + 64u <= RDRAMSize) {
-                        const FixedMatrix *fm = reinterpret_cast<const FixedMatrix *>(state->fromRDRAM(phys));
-                        state->rsp->matrixCommon(flipClipY(fm->toMatrix4x4()), phys,
-                                                 uint8_t(state->rsp->projMask | state->rsp->loadMask));
+                        const NabooMtxEntry *e = lookupMatrixEntry(phys);
+                        bool usedSplit = false;
+                        if (e != nullptr && e->hasSplit) {
+                            const NabooCamEntry &cam = nabooCams[e->camSlot & (NABOO_CAM_SLOTS - 1u)];
+                            if (cam.camSeq == e->camSlot) {
+                                RSP *rsp = state->rsp.get();
+                                if (!curSplitActive || curSplitCamSlot != e->camSlot) {
+                                    setNabooViewProjGroupId(rsp, cam.camId);
+                                    const hlslpp::float4x4 camProj = float16ToMatrix(cam.proj);
+                                    const hlslpp::float4x4 camView = float16ToMatrix(cam.view);
+                                    rsp->matrixCommon(camProj, phys, uint8_t(rsp->projMask | rsp->loadMask));
+                                    rsp->matrixCommon(camView, phys, uint8_t(rsp->projMask));
+                                    curSplitActive = true;
+                                    curSplitCamSlot = e->camSlot;
+                                }
+                                curSplitIsWorldOffset = (e->isWorldOffset != 0u);
+                                curBaseMvpValid = false;
+                                curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
+                                bindNabooSplitModel(state, phys, *e);
+                                usedSplit = true;
+                            }
+                        }
+                        if (!usedSplit) {
+                            RSP *rsp = state->rsp.get();
+                            if (curSplitActive) {
+                                setNabooModelGroupId(rsp, G_EX_ID_AUTO);
+                                rsp->matrixCommon(hlslpp::float4x4::identity(), 0, uint8_t(rsp->loadMask));
+                                curSplitActive = false;
+                                curSplitCamSlot = 0u;
+                                curSplitIsWorldOffset = false;
+                                curPendingSplitPhys = 0u;
+                                curPendingSplitId = 0u;
+                            }
+                            const FixedMatrix *fm = reinterpret_cast<const FixedMatrix *>(state->fromRDRAM(phys));
+                            curBaseMvp = flipClipY(fm->toMatrix4x4());
+                            curBaseMvpPhys = phys;
+                            curBaseMvpValid = true;
+                            curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
+                            setNabooViewProjGroup(rsp, phys);
+                            rsp->matrixCommon(curBaseMvp, phys,
+                                              uint8_t(rsp->projMask | rsp->loadMask));
+                        }
                     }
                 } else if (w0 == 0x010E403Fu) {
                     loadSTMatrix(state, w1 & 0xFFFFFFu);
@@ -1577,6 +1964,16 @@ namespace RT64 {
             }
             pendingCall = 0;
             f5dlDepth = 0;
+            curBaseMvpValid = false;
+            curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
+            curSplitActive = false;
+            curSplitCamSlot = 0;
+            curSplitIsWorldOffset = false;
+            curPendingSplitPhys = 0;
+            curPendingSplitId = 0;
+            taskWorldIdxCache.clear();
+            cacheWorkloadCursor = -1;
+            cacheWorldCount = 0;
         }
 
         void setup(GBI *gbi) {

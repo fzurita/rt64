@@ -635,6 +635,9 @@ namespace RT64 {
                 RenderCommandSemaphore *waitSemaphore = drawSemaphores[swapChainIndex].get();
                 presentTimestamp = Timer::current();
                 swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
+                if (swapChainValid) {
+                    presentCount.fetch_add(1, std::memory_order_relaxed);
+                }
                 presentProfiler.logAndRestart();
             }
         }

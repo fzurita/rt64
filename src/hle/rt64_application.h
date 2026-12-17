@@ -194,5 +194,7 @@ namespace RT64 {
         void updateEmulatorConfig();
         void updateEnhancementConfig();
         void setFullScreen(bool fullscreen);
+        uint64_t presentedFrameCount() const;
+        uint32_t detectedRefreshRate() const;
     };
 };
