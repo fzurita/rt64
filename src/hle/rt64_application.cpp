@@ -98,6 +98,9 @@ namespace RT64 {
         if (!loadConfiguration()) {
             saveConfiguration();
         }
+        if (appConfig.developerMode) {
+            userConfig.developerMode = true; // [IJIM SDL3 port]
+        }
 
         // Create the interpreter and its associated state.
         interpreter = std::make_unique<Interpreter>();
@@ -629,8 +632,8 @@ namespace RT64 {
             }
         }
 
-        if (event->type == SDL_KEYDOWN) {
-            switch (event->key.keysym.scancode) {
+        if (event->type == SDL_EVENT_KEY_DOWN) {
+            switch (event->key.scancode) {
             case SDL_SCANCODE_F1:
                 processDeveloperShortcut(DeveloperShortcut::Inspector);
                 return true;

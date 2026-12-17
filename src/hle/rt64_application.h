@@ -40,6 +40,7 @@ namespace RT64 {
         std::filesystem::path dataPath;
         bool detectDataPath = true;
         bool useConfigurationFile = true;
+        bool developerMode = false; // [IJIM SDL3 port] programmatic override
     };
 
     struct Application : public ApplicationWindow::Listener {

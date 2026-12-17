@@ -12,11 +12,10 @@
 #include "plume_apple.h"
 #endif
 
-#include "SDL.h"
-#include "SDL_events.h"
-#include "SDL_system.h"
-#include "SDL_syswm.h"
-#include "SDL_video.h"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_system.h>
+#include <SDL3/SDL_video.h>
 
 // Remove macros defined by x11 from a header included by SDL_syswm.h.
 #undef None
@@ -73,7 +72,7 @@ namespace RT64 {
         uint32_t getRefreshRate() const;
         bool detectWindowMoved();
         void sdlCheckFilterInstallation();
-        static int sdlEventFilter(void *userdata, SDL_Event *event);
+        static bool sdlEventFilter(void *userdata, SDL_Event *event);
 
 #   ifdef _WIN32
         void windowMessage(UINT message, WPARAM wParam, LPARAM lParam);

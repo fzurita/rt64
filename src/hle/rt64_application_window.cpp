@@ -106,19 +106,19 @@ namespace RT64 {
 #   elif defined(__ANDROID__)
         static_assert(false && "Android unimplemented");
 #   elif defined(__linux__) || defined(__APPLE__)
-        if (SDL_VideoInit(nullptr) != 0) {
-            printf("Failed to init SDL2 video: %s\n", SDL_GetError());
-            assert(false && "Failed to init SDL2 video");
+        if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            printf("Failed to init SDL3 video: %s\n", SDL_GetError());
+            assert(false && "Failed to init SDL3 video");
             return;
         }
-        SDL_DisplayMode dm;
-        if (SDL_GetDesktopDisplayMode(0, &dm) != 0) {
-            printf("Failed to get SDL2 desktop display mode: %s\n", SDL_GetError());
-            assert(false && "Failed to get SDL2 desktop display mode");
+        const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+        if (dm == nullptr) {
+            printf("Failed to get SDL3 desktop display mode: %s\n", SDL_GetError());
+            assert(false && "Failed to get SDL3 desktop display mode");
             return;
         }
-        bounds.left = (dm.w - Width) / 2;
-        bounds.top = (dm.h - Height) / 2;
+        bounds.left = (dm->w - Width) / 2;
+        bounds.top = (dm->h - Height) / 2;
         bounds.width = Width;
         bounds.height = Height;
 #   else
@@ -136,22 +136,22 @@ namespace RT64 {
         # elif defined(RT64_SDL_WINDOW_VULKAN)
         flags |= SDL_WINDOW_VULKAN;
         #endif
-        sdlWindow = SDL_CreateWindow(windowTitle, bounds.left, bounds.top, bounds.width, bounds.height, flags);
+        sdlWindow = SDL_CreateWindow(windowTitle, (int)bounds.width, (int)bounds.height, flags);
         assert((sdlWindow != nullptr) && "Failed to open window with SDL");
+        SDL_SetWindowPosition(sdlWindow, (int)bounds.left, (int)bounds.top);
 
-        // Get native window handles from the window.
-        SDL_SysWMinfo wmInfo;
-        SDL_VERSION(&wmInfo.version);
-        SDL_GetWindowWMInfo(sdlWindow, &wmInfo);
+        // Get native window handles from the window. [IJIM SDL3 port:
+        // SDL_GetWindowWMInfo removed in SDL3; Vulkan path needs only the
+        // SDL_Window*, X11 path reads window properties.]
 #   if defined(_WIN32)
-        windowHandle = wmInfo.info.win.window;
+        windowHandle = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
 #   elif defined(RT64_SDL_WINDOW_VULKAN)
         windowHandle = sdlWindow;
 #   elif defined(__ANDROID__)
         static_assert(false && "Android unimplemented");
 #   elif defined(__linux__)
-        windowHandle.display = wmInfo.info.x11.display;
-        windowHandle.window = wmInfo.info.x11.window;
+        windowHandle.display = (Display *)SDL_GetPointerProperty(SDL_GetWindowProperties(sdlWindow), SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr);
+        windowHandle.window = (Window)SDL_GetNumberProperty(SDL_GetWindowProperties(sdlWindow), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
 #   elif defined(__APPLE__)
         windowHandle.window = sdlWindow;
         SDL_MetalView view = SDL_Metal_CreateView(sdlWindow);
@@ -230,11 +230,7 @@ namespace RT64 {
 #   elif defined(__APPLE__)
         windowWrapper->toggleFullscreen();
 #   elif defined(RT64_SDL_WINDOW_VULKAN)
-        if (newFullScreen) {
-            SDL_SetWindowFullscreen(windowHandle, SDL_WINDOW_FULLSCREEN_DESKTOP);
-        } else {
-            SDL_SetWindowFullscreen(windowHandle, 0);
-        }
+        SDL_SetWindowFullscreen(windowHandle, newFullScreen);
         fullScreen = newFullScreen;
 #   endif
     }
@@ -280,20 +276,19 @@ namespace RT64 {
             refreshRate++;
         }
 #   elif defined(RT64_SDL_WINDOW_VULKAN)
-        int displayIndex = SDL_GetWindowDisplayIndex(windowHandle);
-        if (displayIndex < 0) {
-            fprintf(stderr, "SDL_GetWindowDisplayIndex failed. Error: %s.\n", SDL_GetError());
+        SDL_DisplayID displayID = SDL_GetDisplayForWindow(windowHandle);
+        if (displayID == 0) {
+            fprintf(stderr, "SDL_GetDisplayForWindow failed. Error: %s.\n", SDL_GetError());
             return;
         }
 
-        SDL_DisplayMode displayMode = {};
-        int modeResult = SDL_GetCurrentDisplayMode(displayIndex, &displayMode);
-        if (modeResult != 0) {
+        const SDL_DisplayMode *displayMode = SDL_GetCurrentDisplayMode(displayID);
+        if (displayMode == nullptr) {
             fprintf(stderr, "SDL_GetCurrentDisplayMode failed. Error: %s.\n", SDL_GetError());
             return;
         }
 
-        refreshRate = displayMode.refresh_rate;
+        refreshRate = (uint32_t)displayMode->refresh_rate;
 #   elif defined(__linux__)
         // Sourced from: https://stackoverflow.com/a/66865623
         XRRScreenResources *screenResources = XRRGetScreenResources(windowHandle.display, windowHandle.window);
@@ -406,11 +401,12 @@ namespace RT64 {
         }
     }
 
-    int ApplicationWindow::sdlEventFilter(void *userdata, SDL_Event *event) {
+    bool ApplicationWindow::sdlEventFilter(void *userdata, SDL_Event *event) {
         // Run it through the listener's event filter. If it's processed by the listener, the event should be filtered.
+        // [IJIM SDL3 port] SDL3 filter: true = permit into queue, false = drop (same polarity as SDL2 1/0).
         ApplicationWindow *appWindow = reinterpret_cast<ApplicationWindow *>(userdata);
         if (appWindow->listener->sdlEventFilter(event)) {
-            return 0;
+            return false;
         }
 
         // Pass to the event filter that was stored if it exists. Let the original filter determine the result.
@@ -419,7 +415,7 @@ namespace RT64 {
         }
         // The event should not be filtered.
         else {
-            return 1;
+            return true;
         }
     }
 };

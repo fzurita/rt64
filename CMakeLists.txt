@@ -284,16 +284,14 @@ function(build_ray_shader TARGETOBJ SHADERNAME)
     build_shader(${TARGETOBJ} ${SHADERNAME} "${DXC_RT_OPTS}" ${ARGN})
 endfunction()
 
-# Point cmake at src/contrib/mupen64plus-win32-deps/SDL2-2.26.3 for SDL2 on windows, look for an installed package on other systems
-if (WIN32)
-    set(SDL2_INCLUDE_DIRS "${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-win32-deps/SDL2-2.26.3/include")
-    set(SDL2_LIBRARIES "SDL2" "SDL2main")
-    link_directories("${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-win32-deps/SDL2-2.26.3/lib/x64")
-else()
-    find_package(SDL2 REQUIRED)
+# [IJIM SDL3 port] SDL3 everywhere (was: SDL2 find_package / win32-deps SDL2).
+find_package(SDL3 REQUIRED)
+get_target_property(SDL3_INCLUDE_DIRS SDL3::SDL3 INTERFACE_INCLUDE_DIRECTORIES)
+if(NOT SDL3_INCLUDE_DIRS)
+    find_path(SDL3_INCLUDE_DIRS SDL.h PATH_SUFFIXES SDL3 REQUIRED)
 endif()
 
-message(STATUS "${SDL2_INCLUDE_DIRS} ${SDL2_LIBRARIES}")
+message(STATUS "SDL3 found: ${SDL3_INCLUDE_DIRS} ${SDL3_LIBRARIES}")
 
 add_compile_definitions(
     HLSL_CPU
@@ -366,7 +364,7 @@ set (SOURCES
     "${PROJECT_SOURCE_DIR}/src/hle/rt64_workload.cpp"
     "${PROJECT_SOURCE_DIR}/src/hle/rt64_workload_queue.cpp"
 
-    "${PROJECT_SOURCE_DIR}/src/imgui/imgui_impl_sdl2_custom.cpp"
+    "${PROJECT_SOURCE_DIR}/src/contrib/imgui/backends/imgui_impl_sdl3.cpp"
 
     "${PROJECT_SOURCE_DIR}/src/render/rt64_buffer_uploader.cpp"
     "${PROJECT_SOURCE_DIR}/src/render/rt64_framebuffer_renderer.cpp"
@@ -415,7 +413,7 @@ set (SOURCES
 )
 
 include_directories(
-    "${SDL2_INCLUDE_DIRS}"
+    "${SDL3_INCLUDE_DIRS}"
     "${PROJECT_SOURCE_DIR}/src"
     "${PROJECT_SOURCE_DIR}/src/contrib"
     "${PROJECT_SOURCE_DIR}/src/contrib/plume"
@@ -482,7 +480,7 @@ endif()
 target_link_directories(rt64 PRIVATE ${PROJECT_SOURCE_DIR}/src/contrib/dxc)
 
 if (NOT ANDROID)
-    target_link_libraries(rt64 ${SDL2_LIBRARIES})
+    target_link_libraries(rt64 SDL3::SDL3)
 endif()
 
 if (CMAKE_SYSTEM_NAME MATCHES "Linux")

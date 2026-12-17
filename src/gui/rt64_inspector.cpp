@@ -15,7 +15,7 @@
 // Volk must be included before the ImGui Vulkan backend.
 #include "plume_vulkan.h"
 
-#include "imgui/imgui_impl_sdl2_custom.h"
+#include "imgui/backends/imgui_impl_sdl3.h"
 #include "imgui/backends/imgui_impl_vulkan.h"
 
 #if defined(_WIN32)
@@ -80,7 +80,7 @@ namespace RT64 {
         ImGui::StyleColorsDark();
 
         if (sdlWindow != nullptr) {
-            ImGui_ImplSDL2_InitForOther(sdlWindow);
+            ImGui_ImplSDL3_InitForOther(sdlWindow);
         }
         else {
 #       ifdef _WIN32
@@ -190,7 +190,7 @@ namespace RT64 {
         }
 
         if (sdlWindow != nullptr) {
-            ImGui_ImplSDL2_Shutdown();
+            ImGui_ImplSDL3_Shutdown();
         }
         else {
 #       ifdef _WIN32
@@ -214,7 +214,7 @@ namespace RT64 {
         frameMutex.lock();
         
         if (sdlWindow != nullptr) {
-            ImGui_ImplSDL2_NewFrame();
+            ImGui_ImplSDL3_NewFrame();
         }
         else {
 #       ifdef _WIN32
@@ -250,6 +250,30 @@ namespace RT64 {
 
         ImGui::NewFrame();
         Im3d::NewFrame();
+
+        // [IJIM SDL3 port] PC-port menu bar + debug overlay, drawn through
+        // RT64's own ImGui/Vulkan inspector pipeline (same swapchain RT64
+        // presents). Counters are plain text; no game state is read here.
+        {
+            static unsigned ijimFrame = 0;
+            ijimFrame++;
+            if (ImGui::BeginMainMenuBar()) {
+                if (ImGui::BeginMenu("IJIM PC Port")) {
+                    ImGui::MenuItem("Phase 2a link-closure build", nullptr, false, false);
+                    ImGui::MenuItem("RT64 SDL3 backend", nullptr, false, false);
+                    ImGui::EndMenu();
+                }
+                ImGui::EndMainMenuBar();
+            }
+            ImGui::SetNextWindowPos(ImVec2(10, 30), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("IJIM PC Port (Phase 2a)")) {
+                ImGui::Text("RT64 SDL3 + ImGui overlay active");
+                ImGui::Text("inspector frame: %u", ijimFrame);
+                ImGui::Text("Present: RT64 swapchain (Vulkan)");
+                ImGui::Text("Backend: SDL3 platform, Dear ImGui Vulkan renderer");
+            }
+            ImGui::End();
+        }
     }
 
     void Inspector::endFrame() {
@@ -315,12 +339,12 @@ namespace RT64 {
     bool Inspector::handleSdlEvent(SDL_Event *event) {
         assert((sdlWindow != nullptr) && "SDL Events shouldn't be handled if SDL was not used.");
 
-        bool processed = ImGui_ImplSDL2_ProcessEvent(event);
+        bool processed = ImGui_ImplSDL3_ProcessEvent(event);
         if (processed) {
-            if ((event->type == SDL_KEYDOWN) || (event->type == SDL_KEYUP)) {
+            if ((event->type == SDL_EVENT_KEY_DOWN) || (event->type == SDL_EVENT_KEY_UP)) {
                 return ImGui::GetIO().WantCaptureKeyboard;
             }
-            else if ((event->type == SDL_MOUSEMOTION) || (event->type == SDL_MOUSEBUTTONDOWN) || (event->type == SDL_MOUSEBUTTONUP) || (event->type == SDL_MOUSEWHEEL)) {
+            else if ((event->type == SDL_EVENT_MOUSE_MOTION) || (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) || (event->type == SDL_EVENT_MOUSE_BUTTON_UP) || (event->type == SDL_EVENT_MOUSE_WHEEL)) {
                 return ImGui::GetIO().WantCaptureMouse;
             }
         }
