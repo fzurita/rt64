@@ -63,6 +63,11 @@ namespace RT64 {
         // width/siz change; consumed by State::fullSync's first pair
         // at the new geometry (stale-RAM upload skip). See patch.
         bool ijimWidthResetPending = false;
+        // [IJIM pcPortPerf] True iff nativeTarget holds the latest GPU-written
+        // pixels (copyRenderTargetToNative ran). When false, CPU RDRAM writes
+        // to this range mean the buffer was repurposed and can be discarded
+        // without a GPU diff round-trip.
+        bool ijimNativeSynced = false;
 
         Framebuffer();
         ~Framebuffer();

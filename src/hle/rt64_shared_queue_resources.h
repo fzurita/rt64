@@ -65,6 +65,7 @@ namespace RT64 {
         // BGRA8 rows of offlineWidth x offlineHeight; offlineCaptureSeq
         // increments once per completed copy.
         bool offlineMode = false;
+        bool offlineCapturePending = false;
         std::mutex offlineMutex;
         std::condition_variable offlineCondition;
         uint64_t offlineCaptureSeq = 0;

@@ -47,7 +47,7 @@ namespace RT64 {
 
         std::thread *thread;
         std::atomic<bool> running;
-        bool workAvailable;
+        std::atomic<bool> workAvailable;
         std::mutex workMutex;
         std::mutex readyMutex;
         std::condition_variable workCondition;

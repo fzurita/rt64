@@ -336,9 +336,10 @@ namespace RT64 {
             assert(submissionFrame >= it->second);
             
             // The max age allowed is the difference between the last time the texture was used and the time it was uploaded.
-            // Ensure the textures live long enough for the frame queue to use them.
-            const uint64_t MinimumMaxAge = WORKLOAD_QUEUE_SIZE * 2;
-            const uint64_t MaximumMaxAge = WORKLOAD_QUEUE_SIZE * 32;
+            // Ensure the textures live long enough to avoid eviction/re-upload thrashing across camera pans and multi-scene loops;
+            // IJIM_TEXCACHE_MAX below still hard-caps total resident VRAM entries.
+            const uint64_t MinimumMaxAge = WORKLOAD_QUEUE_SIZE * 1024;
+            const uint64_t MaximumMaxAge = WORKLOAD_QUEUE_SIZE * 2048;
             const uint64_t age = submissionFrame - it->second;
             const uint64_t maxAge = std::clamp(it->second - creationFrames[it->first], MinimumMaxAge, MaximumMaxAge);
 
@@ -1197,7 +1198,9 @@ namespace RT64 {
                         textureMapAdditions.back().texture = nullptr;
                         continue;
                     }
-                    newTexture->tmem->setName("Texture Cache TMEM #" + std::to_string(TMEMGlobalCounter++));
+                    if (developerMode) {
+                        newTexture->tmem->setName("Texture Cache TMEM #" + std::to_string(TMEMGlobalCounter++));
+                    }
                     newTexture->bytesTMEM = upload.bytesTMEM;
                     newTexture->loadTile = upload.loadTile;
                     newTexture->tlut = upload.tlut;
@@ -1249,7 +1252,9 @@ namespace RT64 {
                             textureMapAdditions[i].texture = nullptr;
                             continue;
                         }
-                        dstTexture->texture->setName("Texture Cache RGBA32 #" + std::to_string(TextureGlobalCounter++));
+                        if (developerMode) {
+                            dstTexture->texture->setName("Texture Cache RGBA32 #" + std::to_string(TextureGlobalCounter++));
+                        }
                         descSet->setTexture(descSet->TMEM, dstTexture->tmem.get(), RenderTextureLayout::SHADER_READ);
                         descSet->setTexture(descSet->RGBA32, dstTexture->texture.get(), RenderTextureLayout::GENERAL);
                         beforeDecodeBarriers.emplace_back(dstTexture->texture.get(), RenderTextureLayout::GENERAL);
@@ -1419,6 +1424,7 @@ namespace RT64 {
                     std::unique_lock queueLock(uploadQueueMutex);
                     newQueue = std::vector<TextureUpload>(uploadQueue.begin() + queueSize, uploadQueue.end());
                     uploadQueue = std::move(newQueue);
+                    uploadQueuePending.store(!uploadQueue.empty(), std::memory_order_release);
                 }
 
                 queueCopy.clear();
@@ -1440,15 +1446,49 @@ namespace RT64 {
         newUpload.bytesTMEM = (bytes != nullptr) ? std::vector<uint8_t>(bytes, bytes + bytesCount) : std::vector<uint8_t>();
         newUpload.decodeTMEM = decodeTMEM;
 
+        bool shouldNotify = false;
         {
             std::unique_lock queueLock(uploadQueueMutex);
-            uploadQueue.emplace_back(newUpload);
+            uploadQueue.emplace_back(std::move(newUpload));
+            uploadQueuePending.store(true, std::memory_order_release);
+            shouldNotify = !batchUploadDeferred;
         }
 
-        uploadQueueChanged.notify_all();
+        if (shouldNotify) {
+            uploadQueueChanged.notify_all();
+        }
+    }
+
+    void TextureCache::setBatchUploadDeferred(bool deferred) {
+        bool shouldNotify = false;
+        {
+            std::unique_lock queueLock(uploadQueueMutex);
+            batchUploadDeferred = deferred;
+            shouldNotify = (!deferred && !uploadQueue.empty());
+        }
+        if (shouldNotify) {
+            uploadQueueChanged.notify_all();
+        }
     }
 
     void TextureCache::waitForGPUUploads() {
+        if (!uploadQueuePending.load(std::memory_order_acquire)) {
+            return;
+        }
+        bool needWake = false;
+        {
+            std::unique_lock queueLock(uploadQueueMutex);
+            if (uploadQueue.empty()) {
+                uploadQueuePending.store(false, std::memory_order_release);
+                return;
+            }
+            if (batchUploadDeferred) {
+                needWake = true;
+            }
+        }
+        if (needWake) {
+            uploadQueueChanged.notify_all();
+        }
         std::unique_lock queueLock(uploadQueueMutex);
         uploadQueueFinished.wait(queueLock, [this]() {
             return uploadQueue.empty();

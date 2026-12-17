@@ -23,6 +23,8 @@ namespace RT64 {
         gameCallCount = 0;
         viOriginalRate = 0;
         workloadId = 0;
+        hasDeferredUploads = false;
+        deferredUploads.clear();
         extended.testZIndexCount = 0;
         extended.ditherNoiseStrength = 1.0f;
 

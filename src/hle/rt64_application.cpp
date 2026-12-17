@@ -558,6 +558,12 @@ namespace RT64 {
     }
 
     // [IJIM offline] Offline readback accessors (see rt64_application.h).
+    void Application::requestOfflineCapture() {
+        if (sharedQueueResources != nullptr) {
+            sharedQueueResources->offlineCapturePending = true;
+        }
+    }
+
     uint64_t Application::offlineCaptureSeq() const {
         if (sharedQueueResources == nullptr) {
             return 0;

@@ -211,6 +211,8 @@ namespace RT64 {
         std::condition_variable uploadQueueFinished;
         std::unique_ptr<std::thread> uploadThread;
         std::atomic<bool> uploadThreadRunning;
+        std::atomic<bool> uploadQueuePending{false};
+        bool batchUploadDeferred = false;
         std::stack<StreamDescription> streamDescStack;
         std::mutex streamDescStackMutex;
         std::condition_variable streamDescStackChanged;
@@ -235,6 +237,7 @@ namespace RT64 {
         ~TextureCache();
         void uploadThreadLoop();
         void queueGPUUploadTMEM(uint64_t hash, uint64_t creationFrame, const uint8_t *bytes, int bytesCount, int width, int height, uint32_t tlut, const LoadTile &loadTile, bool decodeTMEM);
+        void setBatchUploadDeferred(bool deferred);
         void waitForGPUUploads();
         void addResolvedPaths(uint64_t hash, uint32_t width, uint32_t height, uint32_t tlut, const LoadTile &loadTile, const std::vector<uint8_t> &bytesTMEM, bool decodeTMEM, std::vector<ReplacementResolvedPath> &resolvedPaths, uint64_t exclusiveDbHash = 0);
         bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);

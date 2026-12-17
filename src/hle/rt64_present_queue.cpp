@@ -39,15 +39,11 @@ namespace RT64 {
         int nextWriteCursor = (writeCursor + 1) % presents.size();
 
         // Stall the thread until the barrier is lifted if we're trying to write on a present being used by the GPU.
-        bool waitForBarrier;
-        do {
-            const std::scoped_lock lock(cursorMutex);
-            waitForBarrier = (nextWriteCursor == barrierCursor);
-        } while (waitForBarrier);
-
-        // Modify the cursor and notify anything waiting on the queue.
         {
-            const std::scoped_lock lock(cursorMutex);
+            std::unique_lock<std::mutex> lock(cursorMutex);
+            cursorCondition.wait(lock, [&]() {
+                return (nextWriteCursor != barrierCursor) || !presentThreadRunning;
+            });
             writeCursor = nextWriteCursor;
         }
 
@@ -125,6 +121,26 @@ namespace RT64 {
         // modified while the present queue is retrieving the framebuffer or the target. These can
         // likely be solved by locking the access to the managers during modification.
         
+        // [IJIM offline] Non-capture offline presents only need to keep
+        // VI history and presentId in sync; skip all GPU blit/upload/readback
+        // work so offline simulation runs at full speed between captures.
+        if (ext.offline && !present.offlineCapture) {
+            if (!present.fbOperations.empty()) {
+                const std::scoped_lock lock(screenFbChangePoolMutex);
+                RenderWorkerExecution workerExecution(ext.presentGraphicsWorker);
+                fbManager.performOperations(ext.presentGraphicsWorker, &screenFbChangePool, nullptr, ext.shaderLibrary, nullptr,
+                    present.fbOperations, targetManager, resolutionScale, 0, 0, nullptr);
+            }
+            const bool viVis = present.screenVI.visible();
+            hlslpp::uint2 sz = viVis ? present.screenVI.fbSize() : hlslpp::uint2();
+            if (viVis && (sz.x > 0) && (sz.y > 0) && !present.paused && (viHistory.top().vi != present.screenVI)) {
+                viHistory.pushVI(present.screenVI, sz.x);
+            }
+            skipInterpolation();
+            notifyPresentId(present);
+            return;
+        }
+
         // Perform any external write operations indicated by the event.
         if (!present.fbOperations.empty()) {
             const std::scoped_lock lock(screenFbChangePoolMutex);
@@ -486,7 +502,10 @@ namespace RT64 {
             }
 
             uint32_t swapChainIndex = 0;
-            const bool presentFrame = (i < framesToPresent) && swapChainValid;
+            // [IJIM offline] Only execute the swap-chain VI blit and VRAM
+            // readback when a capture was explicitly requested on this present.
+            const bool offlineSkipBlit = ext.offline && !present.offlineCapture;
+            const bool presentFrame = (i < framesToPresent) && swapChainValid && !offlineSkipBlit;
             if (presentFrame && ext.offline) {
                 // [IJIM offline] Manual cycle: no vkAcquireNextImageKHR
                 // (it blocks with UINT64_MAX once every image is acquired
@@ -687,8 +706,11 @@ namespace RT64 {
     }
     
     void PresentQueue::threadAdvanceBarrier() {
-        std::scoped_lock<std::mutex> cursorLock(cursorMutex);
-        barrierCursor = (barrierCursor + 1) % presents.size();
+        {
+            std::scoped_lock<std::mutex> cursorLock(cursorMutex);
+            barrierCursor = (barrierCursor + 1) % presents.size();
+        }
+        cursorCondition.notify_all();
     }
 
     void PresentQueue::threadLoop() {
@@ -717,7 +739,7 @@ namespace RT64 {
                 if (presentThreadRunning) {
                     processCursor = threadCursor;
                     threadCursor = (threadCursor + 1) % presents.size();
-                    skipPresent = (writeCursor != threadCursor);
+                    skipPresent = (writeCursor != threadCursor) && !presents[processCursor].offlineCapture;
                 }
             }
 

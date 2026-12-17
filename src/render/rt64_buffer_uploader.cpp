@@ -58,7 +58,7 @@ namespace RT64 {
 
             {
                 std::unique_lock<std::mutex> readyLock(readyMutex);
-                workAvailable = false;
+                workAvailable.store(false, std::memory_order_release);
             }
 
             readyCondition.notify_all();
@@ -108,11 +108,28 @@ namespace RT64 {
     }
 
     void BufferUploader::submit(RenderWorker *worker, const std::vector<Upload> &uploads) {
+        size_t totalBytes = 0;
+        for (const Upload &u : uploads) {
+            if (u.valid()) {
+                totalBytes += (u.srcDataIndexRange.second - u.srcDataIndexRange.first) * u.srcDataStride;
+            }
+        }
+        // Fast path: inline small uploads directly on the calling thread to
+        // avoid 2 futex syscalls + OS thread context switches per submit/wait.
+        constexpr size_t InlineThresholdBytes = 256u * 1024u;
+        if (totalBytes < InlineThresholdBytes) {
+            pendingUploads = uploads;
+            updateResources(worker, pendingUploads);
+            for (const Upload &u : pendingUploads) {
+                threadUpload(u);
+            }
+            return;
+        }
         {
             std::unique_lock<std::mutex> queueLock(workMutex);
             pendingUploads = uploads;
             updateResources(worker, pendingUploads);
-            workAvailable = true;
+            workAvailable.store(true, std::memory_order_release);
         }
 
         workCondition.notify_all();
@@ -167,9 +184,12 @@ namespace RT64 {
     }
     
     void BufferUploader::wait() {
+        if (!workAvailable.load(std::memory_order_acquire)) {
+            return;
+        }
         std::unique_lock<std::mutex> readyLock(readyMutex);
         readyCondition.wait(readyLock, [this]() {
-            return !workAvailable;
+            return !workAvailable.load(std::memory_order_acquire);
         });
     }
 };

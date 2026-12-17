@@ -403,10 +403,22 @@ namespace RT64 {
             TMEM[((tmemAddress + 2) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (6 & offsetMask)];
             TMEM[((tmemAddress + 3) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (7 & offsetMask)];
         }
+        else if constexpr (TLUT) {
+            // Replicate the 16-bit TLUT entry 4 times into the 64-bit TMEM word
+            // (symmetric across ^4 swaps).
+            uint16_t p;
+            memcpy(&p, RDRAM + textureAddress, 2);
+            uint64_t q = uint64_t(p) | (uint64_t(p) << 16) | (uint64_t(p) << 32) | (uint64_t(p) << 48);
+            memcpy(TMEM + tmemAddress, &q, 8);
+        }
         else {
-            // Copy the entire word (raw linear BE bytes in pc_port RDRAM).
-            for (uint32_t i = 0; i < 8; i++) {
-                TMEM[(tmemAddress + i) ^ tmemXorMask] = RDRAM[textureAddress + (i & offsetMask)];
+            // Copy the entire 64-bit word (raw linear BE bytes in pc_port RDRAM).
+            if (tmemXorMask == 0) {
+                memcpy(TMEM + tmemAddress, RDRAM + textureAddress, 8);
+            }
+            else {
+                memcpy(TMEM + (tmemAddress ^ 4u), RDRAM + textureAddress, 4);
+                memcpy(TMEM + ((tmemAddress + 4u) ^ 4u), RDRAM + textureAddress + 4, 4);
             }
         }
     }
@@ -545,7 +557,8 @@ namespace RT64 {
         }
         else {
             // Load into TMEM.
-            if (std::getenv("IJIM_DLTEX_LOAD") != nullptr) {
+            static const bool ijimDlTexLoadT = (std::getenv("IJIM_DLTEX_LOAD") != nullptr);
+            if (ijimDlTexLoadT) {
                 static uint64_t ijimLoadSeqT = 0;
                 fprintf(stderr, "[dltex-loadTile] seq=%llu texAddr=0x%x texW=%u texSiz=%u uls=%u ult=%u lrs=%u lrt=%u line=%u tmem=%u siz=%u fmt=%u -> rows=%u wordsPerRow=%u texStart=0x%x tmemStride=%u\n",
                     (unsigned long long)++ijimLoadSeqT, loadTexture.address, loadTexture.width, loadTexture.siz,
@@ -596,7 +609,8 @@ namespace RT64 {
         }
         else {
             // Load into TMEM.
-            if (std::getenv("IJIM_DLTEX_LOAD") != nullptr) {
+            static const bool ijimDlTexLoadB = (std::getenv("IJIM_DLTEX_LOAD") != nullptr);
+            if (ijimDlTexLoadB) {
                 static uint64_t ijimLoadSeqB = 0;
                 fprintf(stderr, "[dltex-loadBlock] seq=%llu texAddr=0x%x texW=%u texSiz=%u uls=%u ult=%u lrs=%u dxt(lrt)=%u line=%u tmem=%u siz=%u fmt=%u -> words=%u texStart=0x%x tmemStride=%u\n",
                     (unsigned long long)++ijimLoadSeqB, loadTexture.address, loadTexture.width, loadTexture.siz,
@@ -1408,7 +1422,8 @@ namespace RT64 {
 
         // [IJIM dlTexture] Texrect census (env IJIM_DLTEX_RECT=1):
         // logs rect + live tile descriptor + current texture image.
-        if (std::getenv("IJIM_DLTEX_RECT") != nullptr) {
+        static const bool ijimDlTexRect = (std::getenv("IJIM_DLTEX_RECT") != nullptr);
+        if (ijimDlTexRect) {
             static uint64_t ijimRectSeq = 0;
             const auto &tt = tiles[tile];
             fprintf(stderr, "[dltex-rect] seq=%llu ul=(%d,%d) lr=(%d,%d) tile=%u uls=%d ult=%d dsdx=%d dtdy=%d flip=%d cyc=%u | tile fmt=%u siz=%u line=%u tmem=%u uls=%u ult=%u lrs=%u lrt=%u masks=%u maskt=%u shifts=%u shiftt=%u cms=%u cmt=%u | texImg fmt=%u siz=%u w=%u addr=0x%x | texOn=%d\n",

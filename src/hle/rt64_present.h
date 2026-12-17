@@ -21,6 +21,7 @@ namespace RT64 {
         std::vector<FramebufferOperation> fbOperations;
         DebuggerFramebuffer debuggerFramebuffer;
         bool paused = false;
+        bool offlineCapture = false; // [IJIM offline] only blit+readback when requested
         uint64_t presentId = 0;
         uint64_t workloadId = 0;
     };

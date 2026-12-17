@@ -1327,8 +1327,9 @@ namespace RT64 {
         fbParams.horizontalMisalignment = p.horizontalMisalignment;
         framebufferCount++;
 
+        static const bool ijimDescTraceFb = (getenv("IJIM_DESC_TRACE") != nullptr);
         while (framebufferCount > framebufferVector.size()) {
-            if (getenv("IJIM_DESC_TRACE") != nullptr) {
+            if (ijimDescTraceFb) {
                 fprintf(stderr, "[descpool] FB GROW count=%u vecSize=%d res=%ux%u target=%ux%u\n", framebufferCount, (int)framebufferVector.size(), fbParams.resolution.x, fbParams.resolution.y, p.targetWidth, p.targetHeight);
                 fflush(stderr);
             }

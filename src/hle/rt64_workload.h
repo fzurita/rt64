@@ -234,6 +234,13 @@ namespace RT64 {
         uint64_t workloadId = 0;
         uint64_t presentId = 0;
         bool paused = false;
+        // [IJIM pcPortPerf] When State::fullSync skips a synchronous 1x
+        // renderToRAM pass (no pair writes back to RDRAM), the upload->default
+        // buffer copies for this workload's private drawBuffers are deferred
+        // into WorkloadQueue's single GPU command list instead of submitting a
+        // separate synchronous copy command buffer on the main thread.
+        std::vector<BufferUploader::Upload> deferredUploads;
+        bool hasDeferredUploads = false;
 
         struct {
             uint32_t testZIndexCount = 0;

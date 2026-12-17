@@ -636,8 +636,28 @@ namespace RT64 {
             framebufferManager.storeRAM(workload.fbStorage, RDRAM, fbPairIndex);
             framebufferManager.checkRAM(RDRAM, differentFbs, true);
             if (!differentFbs.empty()) {
-                RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
-                framebufferManager.uploadRAM(ext.framebufferGraphicsWorker, differentFbs.data(), differentFbs.size(), workload.fbChangePool, RDRAM, true, drawFbOperations, drawFbDiscards, ext.shaderLibrary);
+                thread_local std::vector<Framebuffer *> uploadFbs;
+                uploadFbs.clear();
+                for (Framebuffer *dfb : differentFbs) {
+                    if (dfb->ijimWidthResetPending) {
+                        // Already skipped by uploadRAM; RAMHash was just updated
+                        // by checkRAM above. Avoid empty GPU command submission.
+                        continue;
+                    }
+                    if (!dfb->ijimNativeSynced) {
+                        // GPU writeback was guarded off for this FB, so a CPU
+                        // write to its RDRAM range means the buffer was
+                        // repurposed (heap/DL pool or CPU draw); discard
+                        // immediately without a GPU diff stall.
+                        drawFbDiscards.emplace_back(dfb->addressStart);
+                        continue;
+                    }
+                    uploadFbs.push_back(dfb);
+                }
+                if (!uploadFbs.empty()) {
+                    RenderWorkerExecution execution(ext.framebufferGraphicsWorker);
+                    framebufferManager.uploadRAM(ext.framebufferGraphicsWorker, uploadFbs.data(), uploadFbs.size(), workload.fbChangePool, RDRAM, true, drawFbOperations, drawFbDiscards, ext.shaderLibrary);
+                }
             }
 
             framebufferManager.performDiscards(drawFbDiscards);
@@ -1151,7 +1171,53 @@ namespace RT64 {
             { workload.drawData.worldTransforms.data(), workload.drawRanges.worldTransforms, sizeof(interop::float4x4), RenderBufferFlag::STORAGE, { }, &workload.drawBuffers.worldTransformsBuffer},
         });
 
-        if (renderToRDRAM) {
+        // [IJIM pcPortPerf] Pre-evaluate whether any pair in this workload is
+        // permitted by fbflush-guard to write rendered pixels back to RDRAM.
+        // When no pair will write back (and IJIM_RT64_ALWAYS_SYNC_RTR is unset),
+        // we skip the redundant synchronous 1x raster pass on the main thread
+        // and defer drawData/transforms upload copies + texture wait into
+        // WorkloadQueue's asynchronous GPU command list (keeping renderToRAM
+        // fully active whenever any pair is allowed to write back).
+        static const char *fbModeEnvPre = std::getenv("IJIM_FBWRITE_MODE");
+        static const bool ijimAlwaysSyncRtr = (std::getenv("IJIM_RT64_ALWAYS_SYNC_RTR") != nullptr &&
+                                               std::getenv("IJIM_RT64_ALWAYS_SYNC_RTR")[0] == '1');
+        auto fbWriteAllowedNow = [&](uint32_t addr, uint32_t w) -> bool {
+            if (addr == 0) return false;
+            if (fbModeEnvPre && fbModeEnvPre[0] == 'a') return true;
+            if (fbModeEnvPre && fbModeEnvPre[0] == 'n') return false;
+            VI liveVI{};
+            liveVI.status.word = *(const uint32_t *)(RDRAM + 0x4400000u);
+            liveVI.origin = *(const uint32_t *)(RDRAM + 0x4400004u) & 0xFFFFFFu;
+            liveVI.width = *(const uint32_t *)(RDRAM + 0x4400008u) & 0xFFFu;
+            const uint32_t liveFbAddr = liveVI.fbAddress();
+            if (fbModeEnvPre && fbModeEnvPre[0] == 'h') {
+                if (addr == liveFbAddr && w == liveVI.width) return true;
+                for (size_t h = 0; h < viHistory.history.size(); h++)
+                    if (viHistory.history[h].vi.fbAddress() == addr) return true;
+                return false;
+            }
+            return (addr == liveFbAddr) && (w == liveVI.width);
+        };
+        bool anyPairWritebackAllowed = false;
+        if (renderToRDRAM && !ijimAlwaysSyncRtr) {
+            for (uint32_t f = 0; f < workload.fbPairCount; f++) {
+                const FramebufferPair &fbPair = workload.fbPairs[f];
+                if (!fbPair.drawColorRect.isEmpty()) {
+                    if (fbWriteAllowedNow(fbPair.colorImage.address, fbPair.colorImage.width)) {
+                        anyPairWritebackAllowed = true;
+                        break;
+                    }
+                    if ((fbPair.depthRead || fbPair.depthWrite) && !fbPair.drawDepthRect.isEmpty() &&
+                        fbWriteAllowedNow(fbPair.depthImage.address, fbPair.colorImage.width)) {
+                        anyPairWritebackAllowed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        const bool runSyncRtr = renderToRDRAM && (anyPairWritebackAllowed || ijimAlwaysSyncRtr);
+
+        if (runSyncRtr) {
             // Run RSP processor.
             RSPProcessor::ProcessParams rspParams;
             rspParams.worker = ext.framebufferGraphicsWorker;
@@ -1173,7 +1239,7 @@ namespace RT64 {
         // of whether rendering to RAM is active so the workload queue is guaranteed to have the pipelines ready as well.
         ext.rasterShaderCache->shaderUber->waitForPipelineCreation();
 
-        if (renderToRDRAM) {
+        if (runSyncRtr) {
             const hlslpp::float2 resolutionScale(1.0f, 1.0f);
             RT64::Framebuffer *colorFb = nullptr;
             RT64::Framebuffer *depthFb = nullptr;
@@ -1294,6 +1360,9 @@ namespace RT64 {
 
                 resizedTargets.clear();
             };
+
+            thread_local std::vector<uint8_t> pairCopiedMask;
+            pairCopiedMask.assign(workload.fbPairCount, 0);
 
             auto renderAndSynchronize = [&](uint32_t maxFramebufferPair) {
                 // Preprocess all the framebuffer operations.
@@ -1604,17 +1673,29 @@ namespace RT64 {
                                     depthWriteWidth);
                                 fflush(stderr);
                             }
-                            if (!(skipAddr0Copy && colorFb->addressStart == 0)) {
+                            const bool preColorAllow = !(skipAddr0Copy && colorFb->addressStart == 0) &&
+                                fbWriteAllowedNow(colorFb->addressStart, colorFb->width);
+                            if (preColorAllow) {
                                 if (fbzP) { fprintf(stderr, "[fbz-copyRT-enter] pair=%u\n", pairCursor); fflush(stderr); }
                                 colorFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, colorTarget, colorWriteWidth, colorRowStart, colorRowEnd, colorImg.fmt, ditherRandomSeed++, ext.shaderLibrary);
+                                colorFb->ijimNativeSynced = true;
+                                pairCopiedMask[pairCursor] |= 1u;
                                 if (fbzP) { fprintf(stderr, "[fbz-copyRT-done] pair=%u\n", pairCursor); fflush(stderr); }
+                            } else {
+                                colorFb->ijimNativeSynced = false;
                             }
                         }
 
                         if (depthWriteWidth > 0) {
-                            if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-enter] pair=%u\n", pairCursor); fflush(stderr); }
-                            depthFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, depthTarget, depthWriteWidth, depthRowStart, depthRowEnd, G_IM_FMT_DEPTH, ditherRandomSeed++, ext.shaderLibrary);
-                            if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-done] pair=%u\n", pairCursor); fflush(stderr); }
+                            if (fbWriteAllowedNow(depthFb->addressStart, depthFb->width)) {
+                                if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-enter] pair=%u\n", pairCursor); fflush(stderr); }
+                                depthFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, depthTarget, depthWriteWidth, depthRowStart, depthRowEnd, G_IM_FMT_DEPTH, ditherRandomSeed++, ext.shaderLibrary);
+                                depthFb->ijimNativeSynced = true;
+                                pairCopiedMask[pairCursor] |= 2u;
+                                if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-done] pair=%u\n", pairCursor); fflush(stderr); }
+                            } else {
+                                depthFb->ijimNativeSynced = false;
+                            }
                         }
                     }
 
@@ -1702,7 +1783,8 @@ namespace RT64 {
                             }
                             return (addr == liveFbAddr) && (w == liveVI.width);
                         };
-                        const bool colorAllow = fbWriteAllowed(colorFb->addressStart, colorFb->width);
+                        const bool colorAllow = (pairCopiedMask[pairCursor] & 1u) != 0 &&
+                            fbWriteAllowed(colorFb->addressStart, colorFb->width);
                         const uint64_t thisSeq = ++fbflush_seq;
                         if (fbTrace)
                             fprintf(stderr, "[fbtrace-flush] seq=%llu addr=0x%x w=%u h=%u siz=%u rows=%u-%u liveOrigin=0x%x liveW=%u liveFb=0x%x lastOrigin=0x%x lastW=%u lastFb=0x%x hist=%d allow=%d dlctr=%llu wlctr=%llu dstRange=[0x%x,0x%x)\n",
@@ -1751,7 +1833,7 @@ namespace RT64 {
                         }
 
                         if (depthWriteWidth > 0) {
-                            if (!fbWriteAllowed(depthFb->addressStart, depthFb->width)) {
+                            if ((pairCopiedMask[pairCursor] & 2u) == 0 || !fbWriteAllowed(depthFb->addressStart, depthFb->width)) {
                                 if (fbflush_log_n++ < 20)
                                     fprintf(stderr, "[fbflush-guard] SKIP depth writeback addr=0x%x w=%u h=%u seq=%llu\n",
                                             depthFb->addressStart, depthFb->width, depthFb->height,
@@ -1847,11 +1929,13 @@ namespace RT64 {
             // (0 device-loss, plain + gdb legs). Env IJIM_FBSEG_CAP=<n>
             // still overrides exactly; normal walks (<=2048 pairs) unchanged.
             static const bool ijimFbSegEnv = getenv("IJIM_FBSEG_CAP") != nullptr;
+            static const bool ijimDescTrace = getenv("IJIM_DESC_TRACE") != nullptr;
             const uint32_t ijimEffSegCap = (!ijimFbSegEnv && workload.fbPairCount > 2048) ? 1u : ijimFbSegCap;
-            if (getenv("IJIM_DESC_TRACE") != nullptr) {
+            if (ijimDescTrace) {
                 fprintf(stderr, "[descpool] fullSync fbPairCount=%u segCap=%u\n", workload.fbPairCount, ijimEffSegCap);
                 fflush(stderr);
             }
+            ext.textureCache->setBatchUploadDeferred(true);
             uint32_t segmentPairStart = 0;
             for (uint32_t f = 0; f < workload.fbPairCount; f++) {
                 FramebufferPair &fbPair = workload.fbPairs[f];
@@ -1868,12 +1952,14 @@ namespace RT64 {
                 }
 
                 if (fbPair.syncRequired) {
-                    if (getenv("IJIM_DESC_TRACE") != nullptr) {
+                    if (ijimDescTrace) {
                         fprintf(stderr, "[descpool] SYNC at f=%u segStart=%u\n", f, segmentPairStart);
                         fflush(stderr);
                     }
+                    ext.textureCache->setBatchUploadDeferred(false);
                     renderAndSynchronize(f);
                     renderSetup();
+                    ext.textureCache->setBatchUploadDeferred(true);
                     segmentPairStart = f;
                 }
 
@@ -1881,28 +1967,57 @@ namespace RT64 {
             }
 
             // Render any remaining batches of framebuffers.
+            ext.textureCache->setBatchUploadDeferred(false);
             renderAndSynchronize(workload.fbPairCount);
         }
         else {
-            // Process all tiles.
+            // Process all tiles in one batched texture-cache pass and wake the
+            // upload thread asynchronously (WorkloadQueue waits for uploads
+            // right before updateTextureCache / createGPUTiles).
+            ext.textureCache->setBatchUploadDeferred(true);
             for (uint32_t f = 0; f < workload.fbPairCount; f++) {
                 fullSyncFramebufferPairTiles(workload, workload.fbPairs[f], loadOpCursor, rdpTileCursor);
             }
+            ext.textureCache->setBatchUploadDeferred(false);
 
-            // Do not render anything, just wait for the data to be uploaded.
-            ext.framebufferGraphicsWorker->commandList->begin();
-            ext.drawDataUploader->commandListBeforeBarriers(ext.framebufferGraphicsWorker);
-            ext.transformsUploader->commandListBeforeBarriers(ext.framebufferGraphicsWorker);
-            ext.drawDataUploader->commandListCopyResources(ext.framebufferGraphicsWorker);
-            ext.transformsUploader->commandListCopyResources(ext.framebufferGraphicsWorker);
-            ext.drawDataUploader->commandListAfterBarriers(ext.framebufferGraphicsWorker);
-            ext.transformsUploader->commandListAfterBarriers(ext.framebufferGraphicsWorker);
-            ext.framebufferGraphicsWorker->commandList->end();
+            // Finish CPU staging writes into this workload's private
+            // uploadBuffers, then hand the upload->default GPU copies to
+            // WorkloadQueue's command list (zero main-thread GPU wait).
             ext.drawDataUploader->wait();
             ext.transformsUploader->wait();
-            ext.framebufferGraphicsWorker->execute();
-            ext.framebufferGraphicsWorker->wait();
-            ext.textureCache->waitForGPUUploads();
+            workload.deferredUploads.clear();
+            workload.deferredUploads.reserve(
+                ext.drawDataUploader->pendingUploads.size() +
+                ext.transformsUploader->pendingUploads.size());
+            for (const BufferUploader::Upload &u : ext.drawDataUploader->pendingUploads) {
+                if (u.valid()) {
+                    workload.deferredUploads.push_back(u);
+                }
+            }
+            for (const BufferUploader::Upload &u : ext.transformsUploader->pendingUploads) {
+                if (u.valid()) {
+                    workload.deferredUploads.push_back(u);
+                }
+            }
+            workload.hasDeferredUploads = !workload.deferredUploads.empty();
+            if (renderToRDRAM) {
+                // Keep State::framebufferManager tracking coherent for checkRDRAM.
+                for (uint32_t f = 0; f < workload.fbPairCount; f++) {
+                    const FramebufferPair &fbPair = workload.fbPairs[f];
+                    if (!fbPair.drawColorRect.isEmpty()) {
+                        Framebuffer *cFb = framebufferManager.find(fbPair.colorImage.address);
+                        if (cFb != nullptr) {
+                            cFb->ijimNativeSynced = false;
+                        }
+                        if (fbPair.depthRead || fbPair.depthWrite) {
+                            Framebuffer *dFb = framebufferManager.find(fbPair.depthImage.address);
+                            if (dFb != nullptr) {
+                                dFb->ijimNativeSynced = false;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Evict from the texture cache that are too old and should no longer be maintained.
@@ -1912,12 +2027,16 @@ namespace RT64 {
         }
 
         if (renderToRDRAM) {
-            // Indicate to the texture cache it's safe to delete the textures if no locks are active.
-            ext.textureCache->decrementLock();
+            if (runSyncRtr) {
+                // Indicate to the texture cache it's safe to delete the textures if no locks are active.
+                ext.textureCache->decrementLock();
+            }
 
             framebufferManager.hashTracking(RDRAM);
 
-            advanceFramebufferRenderer();
+            if (runSyncRtr) {
+                advanceFramebufferRenderer();
+            }
 
             // Indicate the next time a display list is parsed, RDRAM should be checked.
             rdramCheckPending = true;
@@ -2280,11 +2399,17 @@ namespace RT64 {
         // / fixed-origin VI modes when RDRAM writeback is skipped) or in
         // offline capture mode so waitOfflineCapture never starves.
         const bool workloadChanged = (workloadId != lastPresentedWorkloadId);
-        const bool offlineForce = (ext.sharedQueueResources != nullptr) && ext.sharedQueueResources->offlineMode;
-        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineForce) {
+        const bool offlineCaptureReq = (ext.sharedQueueResources != nullptr) &&
+            ext.sharedQueueResources->offlineMode &&
+            ext.sharedQueueResources->offlineCapturePending;
+        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineCaptureReq) {
+            if (offlineCaptureReq) {
+                ext.sharedQueueResources->offlineCapturePending = false;
+            }
             lastPresentedWorkloadId = workloadId;
             // Push a new renderer event to the timeline for presenting this VI.
             present.screenVI = newVI;
+            present.offlineCapture = offlineCaptureReq;
             advancePresent(present, false);
             ext.presentQueue->advanceToNextPresent();
 

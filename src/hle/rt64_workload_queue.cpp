@@ -54,15 +54,11 @@ namespace RT64 {
         int nextWriteCursor = (writeCursor + 1) % workloads.size();
 
         // Stall the thread until the barrier is lifted if we're trying to write on a workload being used by the GPU.
-        bool waitForBarrier;
-        do {
-            const std::scoped_lock lock(cursorMutex);
-            waitForBarrier = (nextWriteCursor == barrierCursor);
-        } while (waitForBarrier);
-
-        // Modify the cursor and notify anything waiting on the queue.
         {
-            const std::scoped_lock lock(cursorMutex);
+            std::unique_lock<std::mutex> lock(cursorMutex);
+            cursorCondition.wait(lock, [&]() {
+                return (nextWriteCursor != barrierCursor) || !threadsRunning;
+            });
             writeCursor = nextWriteCursor;
         }
 
@@ -593,6 +589,11 @@ namespace RT64 {
             thread_local std::vector<BufferUploader *> bufferUploaders;
             bufferUploaders.clear();
 
+            // [IJIM pcPortPerf] Ensure any asynchronously queued texture uploads
+            // for this workload have completed on the texture thread before
+            // updating the renderer's texture table and creating GPU tiles.
+            ext.textureCache->waitForGPUUploads();
+
             // Indicate to the texture cache the textures must not be deleted.
             ext.textureCache->incrementLock();
 
@@ -769,6 +770,36 @@ namespace RT64 {
             ext.workloadGraphicsWorker->commandList->begin();
             ext.workloadGraphicsWorker->commandList->resetQueryPool(queryPool.get(), 0, 2);
             ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
+            if (ijimFirstChunk && workload.hasDeferredUploads) {
+                thread_local std::vector<RenderBufferBarrier> defBeforeBarriers;
+                thread_local std::vector<RenderBufferBarrier> defAfterBarriers;
+                defBeforeBarriers.clear();
+                defAfterBarriers.clear();
+                for (const BufferUploader::Upload &u : workload.deferredUploads) {
+                    if (!u.valid()) {
+                        continue;
+                    }
+                    RenderBuffer *dstBuf = u.dstPair->defaultBuffer.get();
+                    defBeforeBarriers.push_back(RenderBufferBarrier(dstBuf, RenderBufferAccess::WRITE));
+                    defAfterBarriers.push_back(RenderBufferBarrier(dstBuf, RenderBufferAccess::READ));
+                }
+                if (!defBeforeBarriers.empty()) {
+                    ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::COPY, defBeforeBarriers);
+                    for (const BufferUploader::Upload &u : workload.deferredUploads) {
+                        if (!u.valid()) {
+                            continue;
+                        }
+                        const uint64_t srcOffset = u.srcDataIndexRange.first * u.srcDataStride;
+                        const uint64_t srcSize = (u.srcDataIndexRange.second - u.srcDataIndexRange.first) * u.srcDataStride;
+                        ext.workloadGraphicsWorker->commandList->copyBufferRegion(
+                            u.dstPair->defaultBuffer->at(srcOffset),
+                            u.dstPair->uploadBuffer->at(srcOffset),
+                            srcSize);
+                    }
+                    ext.workloadGraphicsWorker->commandList->barriers(RenderBarrierStage::ALL, defAfterBarriers);
+                }
+                workload.hasDeferredUploads = false;
+            }
             framebufferRenderer->endFramebuffers(ext.workloadGraphicsWorker, &workload.drawBuffers, &workload.outputBuffers, workloadConfig.raytracingEnabled);
             {
                 static const std::vector<BufferUploader *> ijimEmptyUploaders;
@@ -949,8 +980,11 @@ namespace RT64 {
     }
 
     void WorkloadQueue::threadAdvanceBarrier() {
-        std::scoped_lock<std::mutex> cursorLock(cursorMutex);
-        barrierCursor = (barrierCursor + 1) % workloads.size();
+        {
+            std::scoped_lock<std::mutex> cursorLock(cursorMutex);
+            barrierCursor = (barrierCursor + 1) % workloads.size();
+        }
+        cursorCondition.notify_all();
     }
 
     void WorkloadQueue::threadAdvanceWorkloadId(uint64_t newWorkloadId) {

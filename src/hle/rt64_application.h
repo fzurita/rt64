@@ -163,6 +163,10 @@ namespace RT64 {
         SetupResult setup(uint32_t threadId);
         void processDisplayLists(uint8_t *memory, uint32_t dlStartAddress, uint32_t dlEndAddress, bool isHLE);
         void updateScreen();
+        // [IJIM offline] Arm the next updateScreen() present to blit and read
+        // back the swap chain image; un-armed offline presents skip GPU blit
+        // and readback while still updating VI history and presentId.
+        void requestOfflineCapture();
         // [IJIM offline] Latest completed offline readback sequence (0 = none).
         uint64_t offlineCaptureSeq() const;
         // [IJIM offline] Block until a readback with sequence > afterSeq
