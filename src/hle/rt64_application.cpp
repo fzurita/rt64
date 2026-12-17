@@ -592,6 +592,180 @@ namespace RT64 {
         return true;
     }
 
+    bool Application::readbackFramebufferToRDRAM(uint32_t fbFrontPhys, uint32_t fbBackPhys, uint32_t width, uint32_t height, uint16_t *dstRgb5551) {
+        if ((state == nullptr) || (sharedQueueResources == nullptr) || (workloadQueue == nullptr) ||
+            (presentQueue == nullptr) || (framebufferGraphicsWorker == nullptr) || (device == nullptr) ||
+            (dstRgb5551 == nullptr) || (width == 0) || (height == 0)) {
+            return false;
+        }
+
+        workloadQueue->waitForWorkloadId(state->workloadId);
+        presentQueue->waitForPresentId(state->presentId);
+        workloadQueue->waitForIdle();
+        presentQueue->waitForIdle();
+
+        const std::scoped_lock workloadLock(sharedQueueResources->workloadMutex);
+        RenderTargetManager &targetManager = sharedQueueResources->renderTargetManager;
+        auto findColorTarget = [&](uint32_t phys) -> RenderTarget * {
+            if (phys == 0) return nullptr;
+            const RenderTargetKey key(phys, width, G_IM_SIZ_16b, Framebuffer::Type::Color);
+            const uint64_t keyHash = key.hash();
+            auto ovIt = targetManager.overrideMap.find(keyHash);
+            if ((ovIt != targetManager.overrideMap.end()) && (ovIt->second != nullptr) && !ovIt->second->isEmpty()) {
+                return ovIt->second;
+            }
+            auto it = targetManager.targetMap.find(keyHash);
+            if ((it != targetManager.targetMap.end()) && (it->second != nullptr) && !it->second->isEmpty()) {
+                return it->second.get();
+            }
+            for (const auto &kv : targetManager.targetMap) {
+                RenderTarget *rt = kv.second.get();
+                if ((rt != nullptr) && (rt->type == Framebuffer::Type::Color) &&
+                    (rt->addressForName == phys) && !rt->isEmpty()) {
+                    return rt;
+                }
+            }
+            return nullptr;
+        };
+
+        RenderTarget *colorTarget = findColorTarget(fbFrontPhys);
+        if ((colorTarget == nullptr) || (colorTarget->width == 0) || (colorTarget->height == 0)) {
+            return false;
+        }
+
+        RenderTarget *backTarget = (fbBackPhys != 0 && fbBackPhys != fbFrontPhys) ? findColorTarget(fbBackPhys) : nullptr;
+
+        const uint32_t texW = colorTarget->width;
+        const uint32_t texH = colorTarget->height;
+        const RenderFormat fmt = colorTarget->format;
+        const uint32_t bpp = RenderFormatSize(fmt);
+        if ((fmt != RenderFormat::R8G8B8A8_UNORM) && (fmt != RenderFormat::R16G16B16A16_UNORM)) {
+            return false;
+        }
+
+        const uint32_t alignedRowPitch = (texW * bpp + 255u) & ~255u;
+        const uint32_t alignedRowWidth = alignedRowPitch / bpp;
+        std::unique_ptr<RenderBuffer> rb = device->createBuffer(RenderBufferDesc::ReadbackBuffer(uint64_t(alignedRowPitch) * texH));
+        if (rb == nullptr) {
+            return false;
+        }
+
+        {
+            RenderWorkerExecution workerExecution(framebufferGraphicsWorker.get());
+            colorTarget->resolveTarget(framebufferGraphicsWorker.get(), shaderLibrary.get());
+            RenderTexture *srcTex = colorTarget->getResolvedTexture();
+            if (srcTex == nullptr) {
+                return false;
+            }
+            RenderCommandList *commandList = framebufferGraphicsWorker->commandList.get();
+
+            // Mirror N64's c_memcpy(FB_back, FB_front) on the GPU so both
+            // double-buffer RenderTargets hold the exact same frozen frame
+            // during the pause/inventory menu fade-in transition.
+            if ((backTarget != nullptr) &&
+                (backTarget->width == texW) && (backTarget->height == texH) &&
+                (backTarget->format == fmt) &&
+                (backTarget->multisampling.sampleCount == colorTarget->multisampling.sampleCount)) {
+                RenderTexture *dstRaw = backTarget->texture.get();
+                RenderTexture *srcRaw = colorTarget->texture.get();
+                if ((dstRaw != nullptr) && (srcRaw != nullptr)) {
+                    RenderTextureBarrier copyIn[2] = {
+                        RenderTextureBarrier(srcRaw, RenderTextureLayout::COPY_SOURCE),
+                        RenderTextureBarrier(dstRaw, RenderTextureLayout::COPY_DEST)
+                    };
+                    commandList->barriers(RenderBarrierStage::COPY, copyIn, 2);
+                    commandList->copyTexture(dstRaw, srcRaw);
+                    if (colorTarget->usesResolve() && backTarget->usesResolve() &&
+                        (backTarget->resolvedTexture != nullptr) && (colorTarget->resolvedTexture != nullptr)) {
+                        RenderTextureBarrier resIn[2] = {
+                            RenderTextureBarrier(colorTarget->resolvedTexture.get(), RenderTextureLayout::COPY_SOURCE),
+                            RenderTextureBarrier(backTarget->resolvedTexture.get(), RenderTextureLayout::COPY_DEST)
+                        };
+                        commandList->barriers(RenderBarrierStage::COPY, resIn, 2);
+                        commandList->copyTexture(backTarget->resolvedTexture.get(), colorTarget->resolvedTexture.get());
+                        backTarget->resolvedTextureDirty = false;
+                        RenderTextureBarrier resOut[2] = {
+                            RenderTextureBarrier(colorTarget->resolvedTexture.get(), RenderTextureLayout::SHADER_READ),
+                            RenderTextureBarrier(backTarget->resolvedTexture.get(), RenderTextureLayout::SHADER_READ)
+                        };
+                        commandList->barriers(RenderBarrierStage::GRAPHICS, resOut, 2);
+                    }
+                    else {
+                        RenderTextureBarrier copyOut[2] = {
+                            RenderTextureBarrier(srcRaw, RenderTextureLayout::SHADER_READ),
+                            RenderTextureBarrier(dstRaw, RenderTextureLayout::SHADER_READ)
+                        };
+                        commandList->barriers(RenderBarrierStage::GRAPHICS, copyOut, 2);
+                    }
+                    backTarget->resolutionScale = colorTarget->resolutionScale;
+                    backTarget->downsampleMultiplier = colorTarget->downsampleMultiplier;
+                    backTarget->misalignX = colorTarget->misalignX;
+                    backTarget->invMisalignX = colorTarget->invMisalignX;
+                }
+            }
+
+            commandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(srcTex, RenderTextureLayout::COPY_SOURCE));
+            commandList->copyTextureRegion(
+                RenderTextureCopyLocation::PlacedFootprint(rb.get(), fmt, texW, texH, 1, alignedRowWidth),
+                RenderTextureCopyLocation::Subresource(srcTex));
+            commandList->barriers(RenderBarrierStage::GRAPHICS, RenderTextureBarrier(srcTex, RenderTextureLayout::SHADER_READ));
+        }
+
+        const uint8_t *mapped = static_cast<const uint8_t *>(rb->map());
+        if (mapped == nullptr) {
+            return false;
+        }
+
+        hlslpp::float2 resScale = colorTarget->resolutionScale;
+        if (!(resScale.x > 0.0f)) resScale.x = 1.0f;
+        if (!(resScale.y > 0.0f)) resScale.y = 1.0f;
+        uint32_t scaledW = 0, scaledH = 0, misalignX = 0;
+        RenderTarget::computeScaledSize(width, height, resScale, scaledW, scaledH, misalignX);
+        const uint32_t nativeScaledW = uint32_t(std::clamp(std::lround(width * resScale.y), 1L, RenderTarget::MaxDimension));
+        const uint32_t srcW = std::min(texW, std::min(scaledW, nativeScaledW));
+        const uint32_t srcH = std::min(texH, scaledH);
+        const uint32_t srcX0 = (scaledW > nativeScaledW) ? std::min(texW - srcW, (scaledW - nativeScaledW) / 2u) : 0u;
+
+        for (uint32_t y = 0; y < height; y++) {
+            const uint32_t sy = std::min(srcH - 1u, uint32_t((uint64_t(y) * 2u + 1u) * srcH / (uint64_t(height) * 2u)));
+            const uint8_t *row = mapped + size_t(sy) * alignedRowPitch;
+            uint16_t *outRow = dstRgb5551 + size_t(y) * width;
+            if (fmt == RenderFormat::R8G8B8A8_UNORM) {
+                for (uint32_t x = 0; x < width; x++) {
+                    const uint32_t sx = srcX0 + std::min(srcW - 1u, uint32_t((uint64_t(x) * 2u + 1u) * srcW / (uint64_t(width) * 2u)));
+                    const uint8_t *px = row + size_t(sx) * 4u;
+                    const uint16_t r5 = uint16_t(px[0] >> 3);
+                    const uint16_t g5 = uint16_t(px[1] >> 3);
+                    const uint16_t b5 = uint16_t(px[2] >> 3);
+                    outRow[x] = uint16_t((r5 << 11) | (g5 << 6) | (b5 << 1) | 1u);
+                }
+            }
+            else {
+                for (uint32_t x = 0; x < width; x++) {
+                    const uint32_t sx = srcX0 + std::min(srcW - 1u, uint32_t((uint64_t(x) * 2u + 1u) * srcW / (uint64_t(width) * 2u)));
+                    const uint16_t *px = reinterpret_cast<const uint16_t *>(row + size_t(sx) * 8u);
+                    const uint16_t r5 = uint16_t(px[0] >> 11);
+                    const uint16_t g5 = uint16_t(px[1] >> 11);
+                    const uint16_t b5 = uint16_t(px[2] >> 11);
+                    outRow[x] = uint16_t((r5 << 11) | (g5 << 6) | (b5 << 1) | 1u);
+                }
+            }
+        }
+
+        rb->unmap();
+
+        auto markIgnore = [&](uint32_t phys) {
+            if (phys == 0) return;
+            auto it = state->framebufferManager.framebuffers.find(phys);
+            if (it != state->framebufferManager.framebuffers.end()) {
+                it->second.ijimIgnoreNextRamDiff = true;
+            }
+        };
+        markIgnore(fbFrontPhys);
+        markIgnore(fbBackPhys);
+        return true;
+    }
+
     void Application::destroyShaderCache() {
         workloadQueue->waitForWorkloadId(state->workloadId);
         presentQueue->waitForPresentId(state->presentId);

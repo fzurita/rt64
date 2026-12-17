@@ -1368,7 +1368,12 @@ namespace RT64 {
         const int32_t uvHeight = (flip ? rectWidth : rectHeight) << 2;
         const int32_t lrs = ((uls << 7) + dsdx * uvWidth) >> 7;
         const int32_t lrt = ((ult << 7) + dtdy * uvHeight) >> 7;
-        const float vFractionOffset = (uly & 0x3) ? (dtdy >> 5) / 32.0f : 0.0f;
+        // [IJIM texrect_subpixel] Do not add a full-scanline vFractionOffset
+        // when uly has fractional 10.2 bits: real N64 RDP renders the partial
+        // top scanline floor(uly/4) at t=ult (row 0), whereas jumping v1 by a
+        // full dtdy (+1.31 texels at 448x336) clips row 0..1 of tight HUD
+        // sprites such as backdrop/a_3 ("HANG", 53x15).
+        const float vFractionOffset = 0.0f;
         float u1 = uls / 32.0f;
         float v1 = ult / 32.0f + vFractionOffset;
         float u2 = lrs / 32.0f;

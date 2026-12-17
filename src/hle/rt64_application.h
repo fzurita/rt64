@@ -173,6 +173,11 @@ namespace RT64 {
         // completes (bounded by timeoutMs), then copy its pixels out.
         // Returns false on timeout / when offline mode is disabled.
         bool waitOfflineCapture(uint64_t afterSeq, std::vector<uint8_t> &bgra, uint32_t &width, uint32_t &height, int timeoutMs);
+        // [IJIM fbReadback] On-demand GPU->RDRAM RGB5551 readback of a rendered
+        // color RenderTarget (used when CPU reads the front framebuffer, e.g.
+        // vi_frame_grayscale_dither_pack on pause/inventory menu open). Zero
+        // per-frame overhead during normal gameplay.
+        bool readbackFramebufferToRDRAM(uint32_t fbFrontPhys, uint32_t fbBackPhys, uint32_t width, uint32_t height, uint16_t *dstRgb5551);
         void destroyShaderCache();
         void updateMultisampling();
         void end();

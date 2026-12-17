@@ -643,6 +643,13 @@ namespace RT64 {
                 thread_local std::vector<Framebuffer *> uploadFbs;
                 uploadFbs.clear();
                 for (Framebuffer *dfb : differentFbs) {
+                    if (dfb->ijimIgnoreNextRamDiff) {
+                        // [IJIM fbReadback] On-demand GPU->RDRAM snapshot
+                        // (e.g. pause-menu sepia capture): RAMHash was just
+                        // updated by checkRAM; keep GPU targets intact.
+                        dfb->ijimIgnoreNextRamDiff = false;
+                        continue;
+                    }
                     if (dfb->ijimWidthResetPending) {
                         // Already skipped by uploadRAM; RAMHash was just updated
                         // by checkRAM above. Avoid empty GPU command submission.

@@ -68,6 +68,10 @@ namespace RT64 {
         // to this range mean the buffer was repurposed and can be discarded
         // without a GPU diff round-trip.
         bool ijimNativeSynced = false;
+        // [IJIM fbReadback] Set after on-demand GPU->RDRAM readback so the
+        // next State::checkRDRAM() updates RAMHash without discarding the
+        // live GPU RenderTarget (prevents pause-menu flicker / scratchFb).
+        bool ijimIgnoreNextRamDiff = false;
 
         Framebuffer();
         ~Framebuffer();
