@@ -1438,7 +1438,9 @@ namespace RT64 {
 
         const float SimilarityPercentage = 0.1f; // TODO: Make more strict once VI ratios are in.
         const float scissorRatio = static_cast<float>(fbPair.scissorRect.width(false, true)) / static_cast<float>(fbPair.scissorRect.height(false, true));
-        const bool adjustRatio = (abs((scissorRatio / p.aspectRatioSource) - 1.0f) < SimilarityPercentage);
+        const float fbRatio = (p.fbHeight > 0) ? (static_cast<float>(p.fbWidth) / static_cast<float>(p.fbHeight)) : p.aspectRatioSource;
+        const bool matchesFbRatio = (p.fbWidth >= 256) && (abs((scissorRatio / fbRatio) - 1.0f) < SimilarityPercentage);
+        const bool adjustRatio = (abs((scissorRatio / p.aspectRatioSource) - 1.0f) < SimilarityPercentage) || matchesFbRatio;
         const float aspectRatioScale = adjustRatio ? (p.aspectRatioTarget / p.aspectRatioSource) : 1.0f;
         InstanceDrawCall instanceDrawCall;
         interop::RenderIndices renderIndices;
@@ -1493,9 +1495,11 @@ namespace RT64 {
                 // The call's scissor spans the whole width of the framebuffer pair scissor. Custom origin must not be in use to be able to use the stretched viewport.
                 const auto &viewport = drawData.rspViewports[proj.transformsIndex];
                 FixedRect intersectionRect = proj.scissorRect.intersection(viewport.rect(viewportClipRatios));
+                const uint32_t curProjGroupIndex = drawData.viewProjTransformGroups[proj.transformsIndex];
+                const TransformGroup &curProjGroup = drawData.transformGroups[curProjGroupIndex];
                 bool coversWholeWidth = !intersectionRect.isEmpty() && (intersectionRect.ulx <= fbPair.scissorRect.ulx) && (intersectionRect.lrx >= fbPair.scissorRect.lrx);
                 bool horizontalRatio = !intersectionRect.isEmpty() && (intersectionRect.width(true, true) > intersectionRect.height(true, true));
-                bool useWideViewport = (viewportOrigin == G_EX_ORIGIN_NONE) && coversWholeWidth && horizontalRatio;
+                bool useWideViewport = (viewportOrigin == G_EX_ORIGIN_NONE) && coversWholeWidth && (horizontalRatio || (curProjGroup.aspectMode == G_EX_ASPECT_ADJUST));
                 if (useWideViewport) {
                     projInvRatioScale = 1.0f;
                 }

@@ -130,7 +130,11 @@ namespace RT64 {
         const uint32_t referenceHeight = (viFbSize[1] > 0) ? std::max(viFbSize[1], MinimumReferenceHeight) : 240;
 
         // Compute the aspect ratio to be used for the frame.
-        workloadConfig.aspectRatioSource = (viFbSize[1] > 0) ? float(viFbSize[0]) / float(viFbSize[1]) : (4.0f / 3.0f);
+        // [IJIM widescreen] Anamorphic N64 VI framebuffers (e.g. IJIM's 400x448,
+        // 448x448, and 512x448 interlaced modes) present at 4:3 on TV; use 4:3 as
+        // the source aspect so Expand/Manual computes the true TV->window scale.
+        const float rawFbAspect = (viFbSize[1] > 0) ? (float(viFbSize[0]) / float(viFbSize[1])) : (4.0f / 3.0f);
+        workloadConfig.aspectRatioSource = (rawFbAspect < 1.15f) ? (4.0f / 3.0f) : rawFbAspect;
 
         const auto ratioMode = ext.sharedResources->userConfig.aspectRatio;
         switch (ratioMode) {

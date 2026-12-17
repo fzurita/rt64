@@ -197,8 +197,10 @@ namespace RT64 {
                 tg.scaleInterpolation = G_EX_COMPONENT_INTERPOLATE;
                 tg.skewInterpolation = G_EX_COMPONENT_INTERPOLATE;
                 tg.perspectiveInterpolation = G_EX_COMPONENT_INTERPOLATE;
+                tg.aspectMode = G_EX_ASPECT_ADJUST;
             } else {
                 tg = TransformGroup();
+                tg.aspectMode = G_EX_ASPECT_ADJUST;
             }
             rsp->extended.viewProjMatrixIdStackChanged = true;
         }
@@ -1473,14 +1475,16 @@ namespace RT64 {
             const int32_t uly_i = int32_t(uly * 4.0f);
             const int32_t lrx_i = int32_t(lrx * 4.0f);
             const int32_t lry_i = int32_t(lry * 4.0f);
-            const int32_t cl_ulx = std::max(0, ulx_i);
+            const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
+                (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
+            const int32_t cl_ulx = isWide ? ulx_i : std::max(0, ulx_i);
             const int32_t cl_uly = std::max(0, uly_i);
-            const int32_t cl_lrx = std::max(0, lrx_i);
+            const int32_t cl_lrx = isWide ? lrx_i : std::max(0, lrx_i);
             const int32_t cl_lry = std::max(0, lry_i);
             if (cl_lrx <= cl_ulx || cl_lry <= cl_uly) return;
 
             // Retail ov_15:1e68-1ec8: -(dsdx_s << 6) * min(ul_10_2, 0) >> 16, then << 3 (swapping ulx/uly on flip).
-            const int32_t neg_ulx = std::min(0, ulx_i);
+            const int32_t neg_ulx = isWide ? 0 : std::min(0, ulx_i);
             const int32_t neg_uly = std::min(0, uly_i);
             const int32_t off_s = ((-(int64_t(dsdx_s) << 6) * (flip ? neg_uly : neg_ulx)) >> 16) << 3;
             const int32_t off_t = ((-(int64_t(dtdy_s) << 6) * (flip ? neg_ulx : neg_uly)) >> 16) << 3;
@@ -1500,10 +1504,15 @@ namespace RT64 {
                 state->rdp->setFogColor((params[2] & 0xFFFFFF00u) | uint32_t(fa));
             }
 
+            const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+            if (isWide) {
+                state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+            }
             state->rdp->drawTexRect(
                 cl_ulx, cl_uly, cl_lrx, cl_lry,
                 state->rsp->textureState.tile,
                 S, T, dsdx_s, dtdy_s, flip);
+            state->rdp->extended.global.scissorAspect = savedScissorAspect;
         }
 
         static uint32_t texrectGenVertexMask(State *state, uint32_t mask, uint32_t limAddr, uint32_t vtxPhys) {
@@ -1588,12 +1597,15 @@ namespace RT64 {
                     const uint32_t A = rd16LE(sizeAddr + 0);
                     const uint32_t C = rd16LE(sizeAddr + 2);
 
+                    const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
+                        (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
                     uint64_t offset_x_i = (((xScale * inv_w) >> 32) * A) >> 32;
                     offset_x_i = std::clamp(offset_x_i, uint64_t(4), uint64_t(std::max(4u, maxX)));
                     const float offset_x_f = float(offset_x_i) / 4.0f;
                     const int32_t ulx_i = int32_t((screenX - offset_x_f) * 4.0f);
-                    const int32_t lrx_i = std::max(0, int32_t((screenX + offset_x_f) * 4.0f));
-                    const int32_t cl_ulx = std::max(0, ulx_i);
+                    const int32_t lrx_i = isWide ? int32_t((screenX + offset_x_f) * 4.0f)
+                                                 : std::max(0, int32_t((screenX + offset_x_f) * 4.0f));
+                    const int32_t cl_ulx = isWide ? ulx_i : std::max(0, ulx_i);
                     if (lrx_i <= cl_ulx) continue;
 
                     uint64_t offset_y_i = (((yScale * inv_w) >> 32) * C) >> 32;
@@ -1610,7 +1622,7 @@ namespace RT64 {
                     const int16_t dtdy_i = static_cast<int16_t>(uint16_t(R1 >> 16));
 
                     // Retail ov_24:1ebc-1f38: S = (((-(dsdx_i << 6) * min(ulx_10_2, 0)) >> 16) - 2) * 8.
-                    const int32_t G = std::min(0, ulx_i);
+                    const int32_t G = isWide ? 0 : std::min(0, ulx_i);
                     const int32_t H = std::min(0, uly_i);
                     const int16_t S = static_cast<int16_t>(((-(int64_t(dsdx_i) << 6) * G >> 16) - 2) * 8);
                     const int16_t T = static_cast<int16_t>(((-(int64_t(dtdy_i) << 6) * H >> 16) - 2) * 8);
@@ -1629,9 +1641,14 @@ namespace RT64 {
                         state->rdp->setPrimColor(0, 0, (r << 24) | (g << 16) | (b << 8) | a);
                     }
 
+                    const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+                    if (isWide) {
+                        state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+                    }
                     state->rdp->drawTexRect(
                         cl_ulx, cl_uly, lrx_i, lry_i,
                         0, S, T, dsdx_i, dtdy_i, false);
+                    state->rdp->extended.global.scissorAspect = savedScissorAspect;
                 }
             }
         }
