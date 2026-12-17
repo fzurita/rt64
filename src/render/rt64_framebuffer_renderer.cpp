@@ -1328,6 +1328,10 @@ namespace RT64 {
         framebufferCount++;
 
         while (framebufferCount > framebufferVector.size()) {
+            if (getenv("IJIM_DESC_TRACE") != nullptr) {
+                fprintf(stderr, "[descpool] FB GROW count=%u vecSize=%d res=%ux%u target=%ux%u\n", framebufferCount, (int)framebufferVector.size(), fbParams.resolution.x, fbParams.resolution.y, p.targetWidth, p.targetHeight);
+                fflush(stderr);
+            }
             framebufferVector.emplace_back();
             framebufferVector.back().paramsBuffer = p.worker->device->createBuffer(RenderBufferDesc::UploadBuffer(256, RenderBufferFlag::CONSTANT));
             framebufferVector.back().descRealFbSet = std::make_unique<FramebufferRendererDescriptorFramebufferSet>(p.worker->device);

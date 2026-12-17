@@ -5,6 +5,9 @@
 #include "rt64_state.h"
 
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <cinttypes>
 
 #include "im3d/im3d.h"
@@ -791,6 +794,18 @@ namespace RT64 {
         dlCpuProfiler.end();
     }
 
+    // [IJIM fbLifecycle census] FNV-1a over guest RAM at an FB address
+    // (current width/height layout, capped) + watched-address test.
+    // Used only under IJIM_FBLC=1; zero default behavior change.
+    static uint64_t ijimFblcFnv(const uint8_t *p, uint32_t n) {
+        uint64_t h = 1469598103934665603ull;
+        for (uint32_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
+        return h;
+    }
+    static bool ijimFblcWatched(uint32_t a) {
+        return (a == 0x25b000u) || (a == 0x277000u) || (a == 0x229000u);
+    }
+
     void State::fullSync() {
         flush();
         submitFramebufferPair(FramebufferPair::FlushReason::ProcessDisplayListsEnd);
@@ -1239,6 +1254,21 @@ namespace RT64 {
             uint32_t framebufferIndex = 0;
             auto renderSetup = [&]() {
                 scratchFbChangePool.reset();
+                // [IJIM fbResize] Bound NativeTarget write-buffer reuse to
+                // this segment. copyToNative appends one WriteBuffer (led
+                // by a full-size readback VkBuffer + descriptor set) per
+                // pair and writeBufferHistoryCount was only reset in the
+                // pre-loop, so a multi-thousand-pair walk accumulates
+                // tens of thousands of live readback buffers until buffer
+                // creation fails and the driver faults recording barriers
+                // on a null buffer (pair 13855, writeHist=6927). The
+                // previous segment was executed and waited before this
+                // setup runs, and the writeback loop below consumes this
+                // segment's buffers in order via writeBufferHistoryIndex,
+                // so resetting the history here is semantically neutral.
+                for (auto &fbEntry : framebufferManager.framebuffers) {
+                    fbEntry.second.nativeTarget.resetBufferHistory();
+                }
                 ext.framebufferGraphicsWorker->commandList->begin();
                 framebufferManager.resetOperations();
                 framebufferRenderer->resetFramebuffers(ext.framebufferGraphicsWorker, false, workload.extended.ditherNoiseStrength, renderTargetManager.multisampling);
@@ -1352,15 +1382,64 @@ namespace RT64 {
                 framebufferRenderer->recordSetup(ext.framebufferGraphicsWorker, bufferUploaders, queuedProcessor, nullptr, &workload.outputBuffers, false);
 
                 // Record the command list for the framebuffer pairs.
+                // IJIM fbResize lane: fine-grained stage census for the
+                // 663-pair walk (IJIM_FBRESIZE_TRACE=1): splits the
+                // R-FG1a3 fault between pair 655's copy and pair 656's
+                // copy print into recordOperations / readChange /
+                // copyFromChanges / recordFramebuffer / copyToNative.
+                static const bool ijimFbzTrace = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+                if (ijimFbzTrace && workload.fbPairCount > 600) {
+                    fprintf(stderr, "[fbz-segment] record pairs=[%u,%u) fbPairs=%u\n",
+                        framebufferPairCursor, maxFramebufferPair, workload.fbPairCount);
+                    fflush(stderr);
+                }
                 pairCursor = framebufferPairCursor;
                 while (pairCursor < maxFramebufferPair) {
                     FramebufferPair &fbPair = workload.fbPairs[pairCursor];
+                    const bool fbzP = ijimFbzTrace && (workload.fbPairCount > 600);
+                    if (fbzP) {
+                        fprintf(stderr, "[fbz-enter] pair=%u color=0x%x w=%u siz=%u fmt=%u depth=0x%x startOps=%zu endOps=%zu\n",
+                            pairCursor, fbPair.colorImage.address, fbPair.colorImage.width, fbPair.colorImage.siz,
+                            fbPair.colorImage.fmt, fbPair.depthImage.address, fbPair.startFbOperations.size(), fbPair.endFbOperations.size());
+                        fflush(stderr);
+                    }
                     framebufferManager.recordOperations(ext.framebufferGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                         fbPair.startFbOperations, renderTargetManager, resolutionScale, pairCursor, workload.submissionFrame);
+                    if (fbzP) { fprintf(stderr, "[fbz-opsstart-done] pair=%u\n", pairCursor); fflush(stderr); }
 
                     if (getTargetsFromPair(pairCursor)) {
                         const auto &colorImg = fbPair.colorImage;
                         const auto &depthImg = fbPair.depthImage;
+                        // [IJIM fbLifecycle census] Watched-pair entry
+                        // state BEFORE any clear/read/copy decision:
+                        // proves which branch sources the target content
+                        // (RAM read vs copyFromTarget vs retained stale).
+                        static const bool ijimFblc = (std::getenv("IJIM_FBLC") != nullptr);
+                        const bool ijimFblcW = ijimFblc && ijimFblcWatched(colorFb->addressStart);
+                        if (ijimFblcW) {
+                            const uint32_t ijimRowBytes = colorFb->imageRowBytes(colorFb->width);
+                            const uint32_t ijimBytes = std::min(ijimRowBytes * colorFb->height, 0x80000u);
+                            fprintf(stderr, "[fblc-pair] subm=%llu pair=%u addr=0x%x imgWxSiz=%ux%u fmt=%u fmtChg=%d drawRect=rows%u-%u wx%u fbWxH=%ux%u maxH=%u readH=%u lwt=%d ts=%llu tgt=%p phys=%ux%u texRev=%llu tex=%s ramFnv=%016llx\n",
+                                (unsigned long long)workload.submissionFrame, pairCursor, colorFb->addressStart,
+                                colorImg.width, uint32_t(colorImg.siz), uint32_t(colorImg.fmt), colorImg.formatChanged ? 1 : 0,
+                                colorRowStart, colorRowEnd, colorWriteWidth,
+                                colorFb->width, colorFb->height, colorFb->maxHeight, colorFb->readHeight,
+                                int(colorFb->lastWriteType), (unsigned long long)colorFb->lastWriteTimestamp,
+                                (void *)colorTarget, colorTarget ? colorTarget->width : 0u, colorTarget ? colorTarget->height : 0u,
+                                (unsigned long long)(colorTarget ? colorTarget->textureRevision : 0ull),
+                                (colorTarget && colorTarget->texture) ? "yes" : "no",
+                                (unsigned long long)ijimFblcFnv(&RDRAM[colorFb->addressStart], ijimBytes));
+                            fflush(stderr);
+                        }
+                        if (fbzP) {
+                            fprintf(stderr, "[fbz-targets] pair=%u colorFb=%p addr=0x%x wxh=%ux%u siz=%u readH=%u maxH=%u colorTarget=%p WxH=%ux%u tex=%p depthFb=%p depthTarget=%p rt=%ux%u colorWH=%ux%u depthWriteW=%u rows=%u-%u depthRows=%u-%u\n",
+                                pairCursor, (void *)colorFb, colorFb->addressStart, colorFb->width, colorFb->height, colorFb->siz,
+                                colorFb->readHeight, colorFb->maxHeight, (void *)colorTarget, colorTarget ? colorTarget->width : 0u,
+                                colorTarget ? colorTarget->height : 0u, (colorTarget && colorTarget->texture) ? (void *)colorTarget->texture.get() : nullptr,
+                                (void *)depthFb, (void *)depthTarget, rtWidth, rtHeight, colorWriteWidth, colorHeight, depthWriteWidth,
+                                colorRowStart, colorRowEnd, depthRowStart, depthRowEnd);
+                            fflush(stderr);
+                        }
                         bool colorFormatUpdated = false;
                         if (colorImg.formatChanged) {
                             colorFb->discardLastWrite();
@@ -1370,29 +1449,68 @@ namespace RT64 {
                             RenderTarget &otherColorTarget = renderTargetManager.get(otherColorTargetKey);
                             if (!otherColorTarget.isEmpty()) {
                                 const FixedRect &r = colorFb->lastWriteRect;
+                                if (ijimFblcW) { fprintf(stderr, "[fblc-copyfromtarget] pair=%u addr=0x%x otherTgtPhys=%ux%u rect=rows%u-%u\n", pairCursor, colorFb->addressStart, otherColorTarget.width, otherColorTarget.height, r.top(false), r.bottom(true)); fflush(stderr); }
                                 colorTarget->copyFromTarget(ext.framebufferGraphicsWorker, &otherColorTarget, r.left(false), r.top(false), r.width(false, true), r.height(false, true), ext.shaderLibrary);
                                 colorFb->discardLastWrite();
                                 colorFormatUpdated = true;
                             }
                         }
 
+                        // [IJIM fbLifecycle fix] First pair at repurposed
+                        // geometry (width/siz change, or brand-new FB
+                        // overlapping a rendered different-geometry FB):
+                        // guest RAM at this address holds retired-mode
+                        // pixels; uploading them freezes stale content
+                        // (census: exactly one pair ever renders into the
+                        // 256-phase target). Clear-only instead; reads
+                        // resume from the next pair (readHeight==height
+                        // semantics restored below). Flag set in
+                        // FramebufferManager::get, env escape
+                        // IJIM_FBLC_KEEP_STALE_RAM=1 (flag never set then).
+                        const bool ijimSkipStaleRam = colorFb->ijimWidthResetPending;
                         // Determine if it needs to read the entire target from RAM or just a portion of it.
                         if (((colorFb->readHeight == 0) && !colorFormatUpdated) || colorImg.formatChanged) {
+                            if (ijimFblcW) { fprintf(stderr, "[fblc-clear] pair=%u addr=0x%x readH=%u fmtChg=%d fmtUpd=%d skipStaleRam=%d -- RAM read follows iff height>readH\n", pairCursor, colorFb->addressStart, colorFb->readHeight, colorImg.formatChanged ? 1 : 0, colorFormatUpdated ? 1 : 0, ijimSkipStaleRam ? 1 : 0); fflush(stderr); }
                             colorTarget->clearColorTarget(ext.framebufferGraphicsWorker);
                             colorFb->readHeight = 0;
+                            if (ijimSkipStaleRam) {
+                                colorFb->readHeight = colorFb->height;
+                                // Flag NOT consumed (see uploadRAM arm:
+                                // durable suppression while pending).
+                                if (ijimFblcW) { fprintf(stderr, "[fblc-skip-stale-ram] pair=%u addr=0x%x cleared, RAM upload skipped (stale retired-mode content)\n", pairCursor, colorFb->addressStart); fflush(stderr); }
+                            }
                         }
 
-                        if (colorFb->height > colorFb->readHeight) {
+                        if (ijimSkipStaleRam && (colorFb->height > colorFb->readHeight)) {
+                            // [IJIM fbLifecycle fix] Durable arm: while
+                            // pending, never RAM-read (incl. taller-draw
+                            // row growth); treat rows as already resident.
+                            colorFb->readHeight = colorFb->height;
+                        }
+                        else if (colorFb->height > colorFb->readHeight) {
                             uint32_t readRowBytes = colorFb->imageRowBytes(colorImg.width);
                             uint32_t readRowCount = colorFb->height - colorFb->readHeight;
                             uint32_t readFbBytes = readRowBytes * readRowCount;
                             uint32_t storageAddress = colorImg.address + readRowBytes * colorFb->readHeight;
                             workload.fbStorage.store(pairCursor, storageAddress, &RDRAM[storageAddress], readFbBytes);
+                            if (fbzP) { fprintf(stderr, "[fbz-readchange-color-enter] pair=%u rowBytes=%u rowCount=%u readFbBytes=%u storage=0x%x readH=%u fbW=%u\n", pairCursor, readRowBytes, readRowCount, readFbBytes, storageAddress, colorFb->readHeight, colorFb->width); fflush(stderr); }
                             FramebufferChange *colorFbChange = colorFb->readChangeFromStorage(ext.framebufferGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Color,
                                 colorImg.fmt, pairCursor, colorFb->readHeight, readRowCount, ext.shaderLibrary);
+                            if (ijimFblcW) { fprintf(stderr, "[fblc-ramread] pair=%u addr=0x%x rows=%u-%u readRows=%u change=%s (null=target NOT updated from RAM)\n", pairCursor, colorFb->addressStart, colorFb->readHeight, colorFb->readHeight + readRowCount, readRowCount, colorFbChange ? "yes" : "NULL"); fflush(stderr); }
+                            if (fbzP) {
+                                fprintf(stderr, "[fbz-readchange-color-done] pair=%u change=%p id=%llu w=%u h=%u type=%d pixelTex=%p boolTex=%p used=%d\n",
+                                    pairCursor, (void *)colorFbChange, colorFbChange ? (unsigned long long)colorFbChange->id : 0ull,
+                                    colorFbChange ? colorFbChange->width : 0u, colorFbChange ? colorFbChange->height : 0u,
+                                    colorFbChange ? int(colorFbChange->type) : -1,
+                                    (colorFbChange && colorFbChange->pixelTexture) ? (void *)colorFbChange->pixelTexture.get() : nullptr,
+                                    (colorFbChange && colorFbChange->booleanTexture) ? (void *)colorFbChange->booleanTexture.get() : nullptr,
+                                    colorFbChange ? int(colorFbChange->used) : -1);
+                                fflush(stderr);
+                            }
 
                             if (colorFbChange != nullptr) {
                                 colorTarget->copyFromChanges(ext.framebufferGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary);
+                                if (fbzP) { fprintf(stderr, "[fbz-copyfromchanges-color-done] pair=%u\n", pairCursor); fflush(stderr); }
                             }
 
                             colorFb->readHeight = colorFb->height;
@@ -1421,9 +1539,16 @@ namespace RT64 {
                             }
 
                             // Determine if it needs to read the entire target from RAM or just a portion of it.
+                            // [IJIM fbLifecycle fix] Depth twin of the
+                            // color stale-RAM skip above.
+                            const bool ijimSkipStaleRamDepth = depthFb->ijimWidthResetPending;
                             if (((depthFb->readHeight == 0) && !depthFormatUpdated) || depthImg.formatChanged) {
                                 depthTarget->clearDepthTarget(ext.framebufferGraphicsWorker);
                                 depthFb->readHeight = 0;
+                                if (ijimSkipStaleRamDepth) {
+                                    depthFb->readHeight = depthFb->height;
+                                    // Flag NOT consumed (durable, see color arm).
+                                }
                             }
 
                             if (depthFb->height > depthFb->readHeight) {
@@ -1432,11 +1557,14 @@ namespace RT64 {
                                 uint32_t readFbBytes = readRowBytes * readRowCount;
                                 uint32_t storageAddress = depthImg.address + readRowBytes * depthFb->readHeight;
                                 workload.fbStorage.store(pairCursor, storageAddress, &RDRAM[storageAddress], readFbBytes);
+                                if (fbzP) { fprintf(stderr, "[fbz-readchange-depth-enter] pair=%u rowBytes=%u rowCount=%u storage=0x%x readH=%u fbW=%u depthTarget=%p\n", pairCursor, readRowBytes, readRowCount, storageAddress, depthFb->readHeight, depthFb->width, (void *)depthTarget); fflush(stderr); }
                                 FramebufferChange *depthFbChange = depthFb->readChangeFromStorage(ext.framebufferGraphicsWorker, workload.fbStorage, scratchFbChangePool, Framebuffer::Type::Depth,
                                     G_IM_FMT_DEPTH, pairCursor, depthFb->readHeight, readRowCount, ext.shaderLibrary);
+                                if (fbzP) { fprintf(stderr, "[fbz-readchange-depth-done] pair=%u change=%p\n", pairCursor, (void *)depthFbChange); fflush(stderr); }
 
                                 if (depthFbChange != nullptr) {
                                     depthTarget->copyFromChanges(ext.framebufferGraphicsWorker, *depthFbChange, depthFb->width, readRowCount, depthFb->readHeight, ext.shaderLibrary);
+                                    if (fbzP) { fprintf(stderr, "[fbz-copyfromchanges-depth-done] pair=%u\n", pairCursor); fflush(stderr); }
                                     depthFbChanged = true;
                                 }
 
@@ -1444,7 +1572,9 @@ namespace RT64 {
                             }
                         }
 
+                        if (fbzP) { fprintf(stderr, "[fbz-recordfb-enter] pair=%u fbIndex=%u\n", pairCursor, framebufferIndex); fflush(stderr); }
                         framebufferRenderer->recordFramebuffer(ext.framebufferGraphicsWorker, framebufferIndex++);
+                        if (fbzP) { fprintf(stderr, "[fbz-recordfb-done] pair=%u\n", pairCursor); fflush(stderr); }
 
                         const uint64_t writeTimestamp = framebufferManager.nextWriteTimestamp();
                         colorFb->lastWriteRect.merge(fbPair.drawColorRect);
@@ -1457,19 +1587,59 @@ namespace RT64 {
                         }
 
                         // Copy results from render targets back to RAM.
-                        colorFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, colorTarget, colorWriteWidth, colorRowStart, colorRowEnd, colorImg.fmt, ditherRandomSeed++, ext.shaderLibrary);
+                        // IJIM workSeg lane: env-gated toxic-pair probe
+                        // (IJIM_PAIR_TRACE=1 prints the pair about to copy;
+                        // IJIM_STATE_SKIP_ADDR0_COPY=1 skips the color copy
+                        // for address-0 pairs). The 663-pair Naboo workload
+                        // contains 329 color-address-0 pairs; the crash stack
+                        // ends here (NativeTarget::copyToNative -> barriers).
+                        {
+                            static const bool pairTraceC = (std::getenv("IJIM_PAIR_TRACE") != nullptr);
+                            static const bool skipAddr0Copy = (std::getenv("IJIM_STATE_SKIP_ADDR0_COPY") != nullptr);
+                            if (pairTraceC) {
+                                fprintf(stderr, "[statecopy] pair=%u color=0x%x w=%u h=%u targetWxH=%ux%u tex=%p depthWriteW=%u\n",
+                                    pairCursor, colorFb->addressStart, colorWriteWidth, colorHeight,
+                                    colorTarget ? colorTarget->width : 0u, colorTarget ? colorTarget->height : 0u,
+                                    (colorTarget && colorTarget->texture) ? (void *)colorTarget->texture.get() : nullptr,
+                                    depthWriteWidth);
+                                fflush(stderr);
+                            }
+                            if (!(skipAddr0Copy && colorFb->addressStart == 0)) {
+                                if (fbzP) { fprintf(stderr, "[fbz-copyRT-enter] pair=%u\n", pairCursor); fflush(stderr); }
+                                colorFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, colorTarget, colorWriteWidth, colorRowStart, colorRowEnd, colorImg.fmt, ditherRandomSeed++, ext.shaderLibrary);
+                                if (fbzP) { fprintf(stderr, "[fbz-copyRT-done] pair=%u\n", pairCursor); fflush(stderr); }
+                            }
+                        }
 
                         if (depthWriteWidth > 0) {
+                            if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-enter] pair=%u\n", pairCursor); fflush(stderr); }
                             depthFb->copyRenderTargetToNative(ext.framebufferGraphicsWorker, depthTarget, depthWriteWidth, depthRowStart, depthRowEnd, G_IM_FMT_DEPTH, ditherRandomSeed++, ext.shaderLibrary);
+                            if (fbzP) { fprintf(stderr, "[fbz-copyRTdepth-done] pair=%u\n", pairCursor); fflush(stderr); }
                         }
                     }
 
+                    // [IJIM fbLifecycle census] Watched pair skipped
+                    // entirely (empty draw rect): no clear, no RAM read,
+                    // target retains prior content verbatim.
+                    {
+                        static const bool ijimFblcS = (std::getenv("IJIM_FBLC") != nullptr);
+                        if (ijimFblcS && fbPair.drawColorRect.isEmpty() && ijimFblcWatched(fbPair.colorImage.address)) {
+                            fprintf(stderr, "[fblc-skip] subm=%llu pair=%u addr=0x%x imgW=%u (empty draw rect: target untouched)\n",
+                                (unsigned long long)workload.submissionFrame, pairCursor, fbPair.colorImage.address, fbPair.colorImage.width);
+                            fflush(stderr);
+                        }
+                    }
                     framebufferManager.recordOperations(ext.framebufferGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                         fbPair.endFbOperations, renderTargetManager, resolutionScale, pairCursor, workload.submissionFrame);
+                    if (fbzP) { fprintf(stderr, "[fbz-pair-done] pair=%u\n", pairCursor); fflush(stderr); }
 
                     pairCursor++;
                 }
 
+                if (ijimFbzTrace && workload.fbPairCount > 600) {
+                    fprintf(stderr, "[fbz-segment-execute] pairs=[%u,%u)\n", framebufferPairCursor, maxFramebufferPair);
+                    fflush(stderr);
+                }
                 ext.framebufferGraphicsWorker->commandList->end();
                 framebufferRenderer->waitForUploaders();
                 ext.framebufferGraphicsWorker->execute();
@@ -1478,10 +1648,121 @@ namespace RT64 {
                 pairCursor = framebufferPairCursor;
                 while (pairCursor < maxFramebufferPair) {
                     if (getFramebufferPairs(pairCursor)) {
-                        colorFb->copyNativeToRAM(&RDRAM[colorFb->addressStart], colorWriteWidth, colorRowStart, std::min(colorRowEnd, colorFb->height));
+                        // [IJIM patternStomp diagnose+guard + flushGuard
+                        // R-PS2 fix] Framebuffer RAM writeback: upstream
+                        // flushes every drawn framebuffer to
+                        // &RDRAM[addressStart]. Two corruption species:
+                        // (1) addressStart==0 (Naboo draw before any
+                        // valid SETCOLORIMAGE; proven stomp of guest
+                        // heap at phys 0, len 0x95b00) -- always skipped.
+                        // (2) R-PS2: a once-legitimate VI framebuffer
+                        // (e.g. 0x2b3d30 == fbAddress() of VI origin
+                        // 0x2b4230) whose deferred writeback lands
+                        // AFTER the guest retired it (VI switched to a
+                        // new mode/origin) and reused the range as the
+                        // DL chunk pool -> dl_chunk_pop crash. Real
+                        // RDP hardware writes pixels during the draw,
+                        // before the guest may reuse the memory; the
+                        // deferred native-target copy here breaks that
+                        // ordering. Guard: write back ONLY when the
+                        // address is the CURRENT guest VI framebuffer
+                        // (fbAddress() of the live VI registers), i.e.
+                        // memory the guest still owns as display.
+                        // Selectable for bisect via IJIM_FBWRITE_MODE:
+                        // unset/"vi" = current-VI only (default),
+                        // "all" = legacy except addr0, "none" = never,
+                        // "hist" = any VI-history fbAddress.
+                        // IJIM_FBTRACE=1 logs every flush decision.
+                        // NOTE: live VI read offsets are pc_port-mirror
+                        // specific (RDRAM here is the 2GiB guest mirror
+                        // base; VI regs at phys 0x4400000). This patch
+                        // is IJIM-pc_port-only (vendor_rt64.sh venue).
+                        static uint64_t fbflush_log_n = 0;
+                        static uint64_t fbflush_skip_n = 0;
+                        static uint64_t fbflush_seq = 0;
+                        static const char *fbModeEnv = std::getenv("IJIM_FBWRITE_MODE");
+                        static const bool fbTrace = (std::getenv("IJIM_FBTRACE") != nullptr && std::getenv("IJIM_FBTRACE")[0] == '1');
+                        VI liveVI{};
+                        liveVI.status.word = *(const uint32_t *)(RDRAM + 0x4400000u);
+                        liveVI.origin = *(const uint32_t *)(RDRAM + 0x4400004u) & 0xFFFFFFu;
+                        liveVI.width = *(const uint32_t *)(RDRAM + 0x4400008u) & 0xFFFu;
+                        const uint32_t liveFbAddr = liveVI.fbAddress();
+                        bool histContains = false;
+                        for (size_t h = 0; h < viHistory.history.size(); h++)
+                            if (viHistory.history[h].vi.fbAddress() == colorFb->addressStart) histContains = true;
+                        auto fbWriteAllowed = [&](uint32_t addr, uint32_t w) -> bool {
+                            if (addr == 0) return false;
+                            if (fbModeEnv && fbModeEnv[0] == 'a') return true;
+                            if (fbModeEnv && fbModeEnv[0] == 'n') return false;
+                            if (fbModeEnv && fbModeEnv[0] == 'h') {
+                                if (addr == liveFbAddr && w == liveVI.width) return true;
+                                for (size_t h = 0; h < viHistory.history.size(); h++)
+                                    if (viHistory.history[h].vi.fbAddress() == addr) return true;
+                                return false;
+                            }
+                            return (addr == liveFbAddr) && (w == liveVI.width);
+                        };
+                        const bool colorAllow = fbWriteAllowed(colorFb->addressStart, colorFb->width);
+                        const uint64_t thisSeq = ++fbflush_seq;
+                        if (fbTrace)
+                            fprintf(stderr, "[fbtrace-flush] seq=%llu addr=0x%x w=%u h=%u siz=%u rows=%u-%u liveOrigin=0x%x liveW=%u liveFb=0x%x lastOrigin=0x%x lastW=%u lastFb=0x%x hist=%d allow=%d dlctr=%llu wlctr=%llu dstRange=[0x%x,0x%x)\n",
+                                    (unsigned long long)thisSeq,
+                                    colorFb->addressStart, colorFb->width, colorFb->height, colorFb->siz,
+                                    colorRowStart, colorRowEnd,
+                                    liveVI.origin, liveVI.width, liveFbAddr,
+                                    lastScreenVI.origin, lastScreenVI.width, lastScreenVI.fbAddress(),
+                                    histContains ? 1 : 0, colorAllow ? 1 : 0,
+                                    (unsigned long long)displayListCounter,
+                                    (unsigned long long)workloadCounter,
+                                    colorFb->addressStart + colorRowStart * (colorWriteWidth << colorFb->siz >> 1),
+                                    colorFb->addressStart + (std::min(colorRowEnd, colorFb->height) * (colorWriteWidth << colorFb->siz >> 1)));
+                        if (!colorAllow) {
+                            if ((fbflush_skip_n++ % 100u) == 0)
+                                fprintf(stderr, "[fbflush-guard] SKIP color writeback addr=0x%x w=%u h=%u rows=%u-%u skip#%llu seq=%llu mode=%s\n",
+                                        colorFb->addressStart, colorFb->width, colorFb->height, colorRowStart, colorRowEnd,
+                                        (unsigned long long)fbflush_skip_n, (unsigned long long)thisSeq,
+                                        fbModeEnv ? fbModeEnv : "(vi-default)");
+                        } else {
+                            /* [IJIM patternStomp] log first 3 flushes per
+                             * distinct address (transition-flush census). */
+                            static uint32_t seenAddr[64];
+                            static unsigned seenCnt[64];
+                            static unsigned seenN = 0;
+                            unsigned si = 0;
+                            while (si < seenN && seenAddr[si] != colorFb->addressStart) si++;
+                            if (si == seenN && seenN < 64) { seenAddr[seenN] = colorFb->addressStart; seenCnt[seenN] = 0; seenN++; }
+                            if (si < seenN && seenCnt[si]++ < 3)
+                                fprintf(stderr, "[fbflush] color addr=0x%x w=%u h=%u rows=%u-%u dstRange=[0x%x,0x%x) seq=%llu\n",
+                                        colorFb->addressStart, colorFb->width, colorFb->height, colorRowStart, colorRowEnd,
+                                        colorFb->addressStart,
+                                        colorFb->addressStart + (std::min(colorRowEnd, colorFb->height) * (colorWriteWidth << colorFb->siz >> 1)),
+                                        (unsigned long long)thisSeq);
+                            (void)fbflush_log_n;
+                            colorFb->copyNativeToRAM(&RDRAM[colorFb->addressStart], colorWriteWidth, colorRowStart, std::min(colorRowEnd, colorFb->height));
+                            if (ijimFblcWatched(colorFb->addressStart)) {
+                                static const bool ijimFblcWb = (std::getenv("IJIM_FBLC") != nullptr);
+                                if (ijimFblcWb) {
+                                    const uint32_t ijimRb = colorFb->imageRowBytes(colorWriteWidth);
+                                    const uint32_t ijimBb = std::min(ijimRb * colorFb->height, 0x80000u);
+                                    fprintf(stderr, "[fblc-writeback] pair=%u addr=0x%x rows=%u-%u ramFnvAfter=%016llx\n", pairCursor, colorFb->addressStart, colorRowStart, std::min(colorRowEnd, colorFb->height), (unsigned long long)ijimFblcFnv(&RDRAM[colorFb->addressStart], ijimBb));
+                                    fflush(stderr);
+                                }
+                            }
+                        }
 
                         if (depthWriteWidth > 0) {
-                            depthFb->copyNativeToRAM(&RDRAM[depthFb->addressStart], depthWriteWidth, depthRowStart, std::min(depthRowEnd, depthFb->height));
+                            if (!fbWriteAllowed(depthFb->addressStart, depthFb->width)) {
+                                if (fbflush_log_n++ < 20)
+                                    fprintf(stderr, "[fbflush-guard] SKIP depth writeback addr=0x%x w=%u h=%u seq=%llu\n",
+                                            depthFb->addressStart, depthFb->width, depthFb->height,
+                                            (unsigned long long)thisSeq);
+                            } else {
+                                if (fbflush_log_n++ < 20)
+                                    fprintf(stderr, "[fbflush] depth addr=0x%x w=%u h=%u rows=%u-%u seq=%llu\n",
+                                            depthFb->addressStart, depthFb->width, depthFb->height, depthRowStart, depthRowEnd,
+                                            (unsigned long long)thisSeq);
+                                depthFb->copyNativeToRAM(&RDRAM[depthFb->addressStart], depthWriteWidth, depthRowStart, std::min(depthRowEnd, depthFb->height));
+                            }
                         }
                     }
 
@@ -1544,6 +1825,34 @@ namespace RT64 {
             renderSetup();
 
             // Start loading tiles, sampling tiles and drawing the framebuffer pairs as required.
+            // IJIM descPool lane: bound the fb-pair segment rendered between
+            // synchronizations. FramebufferRenderer retains two descriptor
+            // sets (two Vulkan descriptor pools in plume) per pair in the
+            // segment, forever (framebufferVector never shrinks); a Naboo
+            // door walk segment of ~1316 pairs exhausts the DZN/D3D12
+            // descriptor-heap allocation path (~3100 live pools) and
+            // vkCreateDescriptorPool blocks in D3DKMTCreateAllocation2.
+            // Forcing a sync every IJIM_FBSEG_CAP pairs (default 32, 0=off)
+            // keeps the retained set count bounded; rendering is sequential
+            // so sub-batching is semantically neutral.
+            static const uint32_t ijimFbSegCap = []() {
+                const char *e = getenv("IJIM_FBSEG_CAP");
+                return (e != nullptr) ? uint32_t(strtoul(e, nullptr, 10)) : 32u;
+            }();
+            // offlineCapture lane: giant walks (>2048 pairs) sync per pair
+            // when the env cap is unset. Measured on merged master: the
+            // default cap=32 loses the D3D12 device inside giant-transition
+            // walks (1x Removing Device ~walk1200, then 0xFFFFFFFC cascade);
+            // cap=1 survives the same walks to guest-frontier parity
+            // (0 device-loss, plain + gdb legs). Env IJIM_FBSEG_CAP=<n>
+            // still overrides exactly; normal walks (<=2048 pairs) unchanged.
+            static const bool ijimFbSegEnv = getenv("IJIM_FBSEG_CAP") != nullptr;
+            const uint32_t ijimEffSegCap = (!ijimFbSegEnv && workload.fbPairCount > 2048) ? 1u : ijimFbSegCap;
+            if (getenv("IJIM_DESC_TRACE") != nullptr) {
+                fprintf(stderr, "[descpool] fullSync fbPairCount=%u segCap=%u\n", workload.fbPairCount, ijimEffSegCap);
+                fflush(stderr);
+            }
+            uint32_t segmentPairStart = 0;
             for (uint32_t f = 0; f < workload.fbPairCount; f++) {
                 FramebufferPair &fbPair = workload.fbPairs[f];
                 const bool gpuCopiesEnabled = ext.emulatorConfig->framebuffer.copyWithGPU;
@@ -1554,9 +1863,18 @@ namespace RT64 {
                     fbPair.syncRequired = (f > 0);
                 }
 
+                if ((ijimEffSegCap > 0) && ((f - segmentPairStart) >= ijimEffSegCap)) {
+                    fbPair.syncRequired = true;
+                }
+
                 if (fbPair.syncRequired) {
+                    if (getenv("IJIM_DESC_TRACE") != nullptr) {
+                        fprintf(stderr, "[descpool] SYNC at f=%u segStart=%u\n", f, segmentPairStart);
+                        fflush(stderr);
+                    }
                     renderAndSynchronize(f);
                     renderSetup();
+                    segmentPairStart = f;
                 }
 
                 fullSyncFramebufferPairTiles(workload, fbPair, loadOpCursor, rdpTileCursor);
@@ -1838,6 +2156,10 @@ namespace RT64 {
     }
     
     void State::updateScreen(const VI &newVI, bool fromEarlyPresent) {
+        // [IJIM fbResize] Serialize against display-list interpretation
+        // (see State::ijimStateMutex). Recursive: fullSync's
+        // present-early tail reaches here on the interpreting thread.
+        std::scoped_lock ijimStateLock(ijimStateMutex);
         // If the debugger has paused the plugin, keep submitting the last workload and screen VI for rendering and a present event.
         if (debuggerInspector.paused && !fromEarlyPresent) {
             if (ext.userConfig->developerMode) {
@@ -1924,7 +2246,11 @@ namespace RT64 {
                         }
 
                         // Only update the hash if it's not a discard.
-                        if (present.fbOperations.front().type == FramebufferOperation::Type::WriteChanges) {
+                        // [IJIM fbLifecycle fix] fbOperations can be EMPTY
+                        // when uploadRAM suppressed the sole op (pending
+                        // stale-RAM skip); front() on empty is UB (measured
+                        // SIGSEGV in updateScreen). Guard it.
+                        if (!present.fbOperations.empty() && (present.fbOperations.front().type == FramebufferOperation::Type::WriteChanges)) {
                             screenFb->RAMHash = currentHash;
                             fbChangesMade = true;
                         }
@@ -1950,7 +2276,13 @@ namespace RT64 {
         }
         
         // We only push a new present event to the timeline when it's necessary.
-        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade) {
+        // Also present when a new DL workload rendered (covers single-buffered
+        // / fixed-origin VI modes when RDRAM writeback is skipped) or in
+        // offline capture mode so waitOfflineCapture never starves.
+        const bool workloadChanged = (workloadId != lastPresentedWorkloadId);
+        const bool offlineForce = (ext.sharedQueueResources != nullptr) && ext.sharedQueueResources->offlineMode;
+        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineForce) {
+            lastPresentedWorkloadId = workloadId;
             // Push a new renderer event to the timeline for presenting this VI.
             present.screenVI = newVI;
             advancePresent(present, false);

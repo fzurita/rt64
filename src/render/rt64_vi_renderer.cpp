@@ -100,7 +100,17 @@ namespace RT64 {
         // on the screen. To work around that, the viewport the buffer will be drawn in will be expanded so only
         // the region of interest is rendered. A scissor will cut it off correctly according to the coordinates
         // specified by the VI.
-        const hlslpp::float2 sdSize = removeBlackBorders ? hlslpp::float2(vi.fbSize()) : hlslpp::float2(320.0f, 240.0f);
+        // [IJIM anamorphic VI] N64 VI framebuffers can have non-square pixels
+        // (e.g. IJIM's 400x448 and 512x448 interlaced modes stretched across
+        // 640x442 active NTSC scanlines via VI xScale/yScale). Use the VI's
+        // active scan region (hEnd - hStart, vEnd - vStart) as VideoSD so
+        // anamorphic resolutions present at their true 4:3 TV aspect ratio.
+        const uint32_t hSpan = (vi.hRegion.hEnd > vi.hRegion.hStart) ? (vi.hRegion.hEnd - vi.hRegion.hStart) : 0;
+        const uint32_t vSpan = (vi.vRegion.vEnd > vi.vRegion.vStart) ? (vi.vRegion.vEnd - vi.vRegion.vStart) : 0;
+        const hlslpp::float2 activeScanSize = ((hSpan > 0) && (vSpan > 0))
+            ? hlslpp::float2(float(hSpan), float(vSpan))
+            : hlslpp::float2(vi.fbSize());
+        const hlslpp::float2 sdSize = removeBlackBorders ? activeScanSize : hlslpp::float2(320.0f, 240.0f);
         const hlslpp::float2 hdSize = computeHDSize(sdSize, resolutionScale, downsamplingScale);
         const hlslpp::float2 windowSize = { float(swapChain->getWidth()), float(swapChain->getHeight()) };
 

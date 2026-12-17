@@ -4,6 +4,9 @@
 
 #include "rt64_workload.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 namespace RT64 {
     // Common functions.
 
@@ -302,6 +305,20 @@ namespace RT64 {
         else {
             fbPairIndex = fbPairCount - 1;
             addedPair = false;
+        }
+
+        // IJIM workSeg lane: env-gated pair-creation census (IJIM_PAIR_TRACE=1).
+        // Pairs are created by RDP::checkFramebufferPair on color/depth image
+        // changes between draws; this shows the creation burst rate inside one
+        // door walk (submit path) without opcode-level attribution.
+        {
+            static const bool pairTrace = (getenv("IJIM_PAIR_TRACE") != nullptr);
+            if (pairTrace) {
+                static uint64_t pairSeq = 0;
+                fprintf(stderr, "[paircreate] #%llu added=%d idx=%u color=0x%08x fmt=%u siz=%u w=%u depth=0x%08x pairCount=%u\n",
+                    (unsigned long long)++pairSeq, (int)addedPair, fbPairIndex, colorAddress, colorFmt, colorSiz, colorWidth, depthAddress, fbPairCount);
+                fflush(stderr);
+            }
         }
 
         auto &fbPair = fbPairs[fbPairIndex];

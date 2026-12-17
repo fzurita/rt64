@@ -203,6 +203,7 @@ namespace RT64 {
         std::vector<ReplacementResolvedPath> resolvedPathQueue;
         std::vector<StreamResult> streamResultQueue;
         std::vector<std::unique_ptr<RenderBuffer>> tmemUploadResources;
+        std::vector<uint64_t> tmemUploadSizes; // [IJIM texCache] per-slot staging sizes
         std::vector<std::unique_ptr<RenderBuffer>> replacementUploadResources;
         std::vector<std::unique_ptr<TextureDecodeDescriptorSet>> descriptorSets;
         std::mutex uploadQueueMutex;

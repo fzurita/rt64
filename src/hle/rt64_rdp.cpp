@@ -5,6 +5,8 @@
 #include "rt64_rdp.h"
 
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
 
 #include "../include/rt64_extended_gbi.h"
 
@@ -262,6 +264,18 @@ namespace RT64 {
             colorImage.address = newAddress;
             colorImage.changed = true;
 
+            // [IJIM flushGuard anatomy, env IJIM_FBTRACE=1] census of
+            // SETCOLORIMAGE programming sequence (who set a given
+            // color-image address, in door-walk order).
+            {
+                static uint64_t sciSeq = 0;
+                static const bool sciTrace = (std::getenv("IJIM_FBTRACE") != nullptr && std::getenv("IJIM_FBTRACE")[0] == '1');
+                if (sciTrace)
+                    std::fprintf(stderr, "[fbtrace-sci] seq=%llu addr=0x%x fmt=%u siz=%u w=%u dlctr=%llu wlctr=%llu\n",
+                                 (unsigned long long)++sciSeq, newAddress, fmt, siz, width,
+                                 (unsigned long long)state->displayListCounter,
+                                 (unsigned long long)state->workloadCounter);
+            }
 #       ifdef LOG_COLOR_DEPTH_IMAGE_METHODS
             RT64_LOG_PRINTF("RDP::setColorImage(fmt %u, siz %u, width %u, address 0x%08X)", fmt, siz, width, address);
 #       endif
@@ -377,21 +391,22 @@ namespace RT64 {
         }
 
         if constexpr (RGBA32) {
-            // Split the lower and upper half of the word into the lower and upper half of TMEM.
+            // [IJIM rt64Render] pc_port stores all textures/palettes in raw
+            // linear big-endian byte order in RDRAM (not N64-emu swap32 ^3).
             const uint32_t UpperTMEM = (RDP_TMEM_BYTES >> 1);
-            TMEM[(tmemAddress + 0) ^ tmemXorMask] = RDRAM[(textureAddress + (0 & offsetMask)) ^ 3];
-            TMEM[(tmemAddress + 1) ^ tmemXorMask] = RDRAM[(textureAddress + (1 & offsetMask)) ^ 3];
-            TMEM[(tmemAddress + 2) ^ tmemXorMask] = RDRAM[(textureAddress + (4 & offsetMask)) ^ 3];
-            TMEM[(tmemAddress + 3) ^ tmemXorMask] = RDRAM[(textureAddress + (5 & offsetMask)) ^ 3];
-            TMEM[((tmemAddress + 0) ^ tmemXorMask) | UpperTMEM] = RDRAM[(textureAddress + (2 & offsetMask)) ^ 3];
-            TMEM[((tmemAddress + 1) ^ tmemXorMask) | UpperTMEM] = RDRAM[(textureAddress + (3 & offsetMask)) ^ 3];
-            TMEM[((tmemAddress + 2) ^ tmemXorMask) | UpperTMEM] = RDRAM[(textureAddress + (6 & offsetMask)) ^ 3];
-            TMEM[((tmemAddress + 3) ^ tmemXorMask) | UpperTMEM] = RDRAM[(textureAddress + (7 & offsetMask)) ^ 3];
+            TMEM[(tmemAddress + 0) ^ tmemXorMask] = RDRAM[textureAddress + (0 & offsetMask)];
+            TMEM[(tmemAddress + 1) ^ tmemXorMask] = RDRAM[textureAddress + (1 & offsetMask)];
+            TMEM[(tmemAddress + 2) ^ tmemXorMask] = RDRAM[textureAddress + (4 & offsetMask)];
+            TMEM[(tmemAddress + 3) ^ tmemXorMask] = RDRAM[textureAddress + (5 & offsetMask)];
+            TMEM[((tmemAddress + 0) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (2 & offsetMask)];
+            TMEM[((tmemAddress + 1) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (3 & offsetMask)];
+            TMEM[((tmemAddress + 2) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (6 & offsetMask)];
+            TMEM[((tmemAddress + 3) ^ tmemXorMask) | UpperTMEM] = RDRAM[textureAddress + (7 & offsetMask)];
         }
         else {
-            // Copy the entire word.
+            // Copy the entire word (raw linear BE bytes in pc_port RDRAM).
             for (uint32_t i = 0; i < 8; i++) {
-                TMEM[(tmemAddress + i) ^ tmemXorMask] = RDRAM[(textureAddress + (i & offsetMask)) ^ 3];
+                TMEM[(tmemAddress + i) ^ tmemXorMask] = RDRAM[textureAddress + (i & offsetMask)];
             }
         }
     }
@@ -449,7 +464,28 @@ namespace RT64 {
         if ((tmemStride > 0) && ((wordsPerRow * tmemAdvance) <= tmemStride)) {
             int32_t rowsToSkip = rowCount - (tmemMask + tmemStride) / tmemStride;
             if (rowsToSkip > 0) {
-                tmemAddressRow += (tmemAddressRow + tmemStride * rowsToSkip) & tmemMask;
+                // [IJIM fbLifecycle census, R-FP1c] Executed-instance
+                // census for the latent rowsToSkip '+=' bug below:
+                // defective iff starting row (tmemStart&mask) != 0.
+                // Env-gated prints (first 20 defective + every 1000th
+                // any-skip); counters also advance silently otherwise.
+                static const bool ijimFblcR = (std::getenv("IJIM_FBLC") != nullptr);
+                static uint64_t ijimSkipAny = 0, ijimSkipDefect = 0;
+                ijimSkipAny++;
+                const bool ijimDefect = (tmemAddressRow != 0);
+                if (ijimDefect) ijimSkipDefect++;
+                if (ijimFblcR && (ijimSkipAny == 1 || (ijimDefect && ijimSkipDefect <= 20) || (ijimSkipAny % 1000ull) == 0)) {
+                    fprintf(stderr, "[fblc-rowstoskip] any=%llu defect=%llu rowsToSkip=%d tmemStartRow=%u tmemStride=%u rowCountWas=%u defectNow=%d\n",
+                        (unsigned long long)ijimSkipAny, (unsigned long long)ijimSkipDefect, rowsToSkip,
+                        tmemAddressRow, tmemStride, rowCount, ijimDefect ? 1 : 0);
+                    fflush(stderr);
+                }
+                // [IJIM fbLifecycle fix, R-FP1c] Upstream bug: '+='
+                // double-adds the starting row. Census (this lane):
+                // executed instances exist (first 20 skips ALL with
+                // tmemAddressRow!=0, on garbage-walk operands; legit
+                // loads never skip) -> assignment form per spec.
+                tmemAddressRow = (tmemAddressRow + tmemStride * rowsToSkip) & tmemMask;
                 textureAddressRow += textureStride * rowsToSkip;
                 tmemXorMask = (rowsToSkip & 0x1) << 2;
                 rowCount -= rowsToSkip;
@@ -478,6 +514,16 @@ namespace RT64 {
         const uint32_t rowCount = 1 + ((loadTile.lrt >> 2) - (loadTile.ult >> 2));
         const uint32_t tileWidth = ((loadTile.lrs >> 2) - (loadTile.uls >> 2));
         const uint32_t wordsPerRow = (tileWidth >> (4 - loadTile.siz)) + 1;
+        // [IJIM fbResize] Inverted tile coordinates (lrt<ult or lrs<uls in
+        // the giant Naboo walks) underflow rowCount/wordsPerRow to ~2^32,
+        // driving loadToTMEMCommon's RDRAM reads past the mirror end
+        // (host SIGSEGV at guest offset 0x80000003). Legit tiles are
+        // <=1024x1024; skip absurd ranges instead of faulting.
+        if ((rowCount > 0x10000u) || (wordsPerRow > 0x10000u)) {
+            static const bool ijimFbzTraceL = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+            if (ijimFbzTraceL) { fprintf(stderr, "[fbz-bogusload] loadTileOp deferred=%d texAddr=0x%x texW=%u uls=%u ult=%u lrs=%u lrt=%u rowCount=%u wordsPerRow=%u\n", int(deferred), loadTexture.address, loadTexture.width, loadTile.uls, loadTile.ult, loadTile.lrs, loadTile.lrt, rowCount, wordsPerRow); fflush(stderr); }
+            return;
+        }
         const uint32_t tmemStart = loadTile.tmem << 3;
         const uint32_t tmemStride = loadTile.line << 3;
         const uint32_t textureEnd = textureStart + (rowCount - 1) * bytesPerRow + (wordsPerRow << 3);
@@ -499,6 +545,14 @@ namespace RT64 {
         }
         else {
             // Load into TMEM.
+            if (std::getenv("IJIM_DLTEX_LOAD") != nullptr) {
+                static uint64_t ijimLoadSeqT = 0;
+                fprintf(stderr, "[dltex-loadTile] seq=%llu texAddr=0x%x texW=%u texSiz=%u uls=%u ult=%u lrs=%u lrt=%u line=%u tmem=%u siz=%u fmt=%u -> rows=%u wordsPerRow=%u texStart=0x%x tmemStride=%u\n",
+                    (unsigned long long)++ijimLoadSeqT, loadTexture.address, loadTexture.width, loadTexture.siz,
+                    loadTile.uls, loadTile.ult, loadTile.lrs, loadTile.lrt, loadTile.line, loadTile.tmem, loadTile.siz, loadTile.fmt,
+                    rowCount, wordsPerRow, textureStart, tmemStride);
+                fflush(stderr);
+            }
             uint8_t *TMEM8 = reinterpret_cast<uint8_t *>(TMEM);
             const uint8_t *RDRAM = state->RDRAM;
             if (RGBA32) {
@@ -516,6 +570,13 @@ namespace RT64 {
         const uint32_t bytesPerRow = loadTexture.width << loadTexture.siz >> 1;
         const uint32_t textureStart = loadTexture.address + bytesOffset + bytesPerRow * loadTile.ult;
         const uint32_t wordCount = ((loadTile.lrs - loadTile.uls) >> (4 - loadTile.siz)) + 1;
+        // [IJIM fbResize] Same inverted-coordinate underflow guard as
+        // loadTileOperation (lrs<uls wraps wordCount to ~2^32).
+        if (wordCount > 0x10000u) {
+            static const bool ijimFbzTraceB = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+            if (ijimFbzTraceB) { fprintf(stderr, "[fbz-bogusload] loadBlockOp deferred=%d texAddr=0x%x uls=%u lrs=%u wordCount=%u\n", int(deferred), loadTexture.address, loadTile.uls, loadTile.lrs, wordCount); fflush(stderr); }
+            return;
+        }
         const uint32_t tmemStart = loadTile.tmem << 3;
         const uint32_t tmemStride = loadTile.line << 3;
         const uint32_t textureEnd = textureStart + (wordCount << 3);
@@ -535,6 +596,14 @@ namespace RT64 {
         }
         else {
             // Load into TMEM.
+            if (std::getenv("IJIM_DLTEX_LOAD") != nullptr) {
+                static uint64_t ijimLoadSeqB = 0;
+                fprintf(stderr, "[dltex-loadBlock] seq=%llu texAddr=0x%x texW=%u texSiz=%u uls=%u ult=%u lrs=%u dxt(lrt)=%u line=%u tmem=%u siz=%u fmt=%u -> words=%u texStart=0x%x tmemStride=%u\n",
+                    (unsigned long long)++ijimLoadSeqB, loadTexture.address, loadTexture.width, loadTexture.siz,
+                    loadTile.uls, loadTile.ult, loadTile.lrs, loadTile.lrt, loadTile.line, loadTile.tmem, loadTile.siz, loadTile.fmt,
+                    wordCount, textureStart, tmemStride);
+                fflush(stderr);
+            }
             uint8_t *TMEM8 = reinterpret_cast<uint8_t *>(TMEM);
             const uint8_t *RDRAM = state->RDRAM;
             if (RGBA32) {
@@ -553,6 +622,15 @@ namespace RT64 {
         const uint32_t textureStart = loadTexture.address + bytesOffset + bytesPerRow * (loadTile.ult >> 2);
         const uint32_t rowCount = 1 + ((loadTile.lrt >> 2) - (loadTile.ult >> 2));
         const uint32_t wordsPerRow = ((loadTile.lrs >> 2) - (loadTile.uls >> 2)) + 1;
+        // [IJIM fbResize] Same inverted-coordinate underflow guard as
+        // loadTileOperation. loadTLUT (unlike loadTile) has no uls>lrs
+        // entry guard, so bogus ops reached replay and read RDRAM past
+        // the mirror end (gdb: movzbl (%rsi) rsi=0xc0000003).
+        if ((rowCount > 0x10000u) || (wordsPerRow > 0x10000u)) {
+            static const bool ijimFbzTraceT = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+            if (ijimFbzTraceT) { fprintf(stderr, "[fbz-bogusload] loadTLUTOp deferred=%d texAddr=0x%x texW=%u siz=%d uls=%u ult=%u lrs=%u lrt=%u rowCount=%u wordsPerRow=%u textureStart=0x%x\n", int(deferred), loadTexture.address, loadTexture.width, int(loadTexture.siz), loadTile.uls, loadTile.ult, loadTile.lrs, loadTile.lrt, rowCount, wordsPerRow, textureStart); fflush(stderr); }
+            return;
+        }
         const uint32_t tmemStart = loadTile.tmem << 3;
         const uint32_t tmemStride = loadTile.line << 5;
         const bool RGBA32 = (loadTile.siz == G_IM_SIZ_32b) && (loadTile.fmt == G_IM_FMT_RGBA);
@@ -1328,6 +1406,19 @@ namespace RT64 {
         RT64_LOG_PRINTF("RDP::drawTexRect(ulx %d, uly %d, lrx %d, lry %d, tile %u, uls %d, ult %d, dsdx %d, dtdy %d, flip %u)", ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);
 #   endif
 
+        // [IJIM dlTexture] Texrect census (env IJIM_DLTEX_RECT=1):
+        // logs rect + live tile descriptor + current texture image.
+        if (std::getenv("IJIM_DLTEX_RECT") != nullptr) {
+            static uint64_t ijimRectSeq = 0;
+            const auto &tt = tiles[tile];
+            fprintf(stderr, "[dltex-rect] seq=%llu ul=(%d,%d) lr=(%d,%d) tile=%u uls=%d ult=%d dsdx=%d dtdy=%d flip=%d cyc=%u | tile fmt=%u siz=%u line=%u tmem=%u uls=%u ult=%u lrs=%u lrt=%u masks=%u maskt=%u shifts=%u shiftt=%u cms=%u cmt=%u | texImg fmt=%u siz=%u w=%u addr=0x%x | texOn=%d\n",
+                (unsigned long long)++ijimRectSeq, ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip ? 1 : 0,
+                uint32_t(otherMode.cycleType()),
+                tt.fmt, tt.siz, tt.line, tt.tmem, tt.uls, tt.ult, tt.lrs, tt.lrt, tt.masks, tt.maskt, tt.shifts, tt.shiftt, tt.cms, tt.cmt,
+                texture.fmt, texture.siz, texture.width, texture.address,
+                state->drawCall.textureOn ? 1 : 0);
+            fflush(stderr);
+        }
         // Check if the texture needs to be updated.
         DrawCall &drawCall = state->drawCall;
         if (!drawCall.textureOn || (drawCall.textureTile != tile) || (drawCall.textureLevels != 1)) {

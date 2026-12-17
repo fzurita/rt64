@@ -17,6 +17,31 @@
 
 #include "rt64_state.h"
 
+#include <cstdlib>
+#include <cstdio>
+
+// [IJIM dlTexture] Env-gated TMEM ground-truth dump (see
+// patches/rt64_dltexture.patch header): IJIM_TMEM_DUMP_DIR=<dir>
+// enables RT64's built-in dumpTexture (.tmem/.png/.tile.json/
+// .rice.rdram) without the ImGui dialog; IJIM_TMEM_DUMP_MAX caps
+// unique hashes dumped (0 = unlimited). Default OFF.
+namespace {
+bool ijimDumpEnabled() { static const bool v = std::getenv("IJIM_TMEM_DUMP_DIR") != nullptr; return v; }
+void ijimDumpInit(RT64::State *state) {
+    static bool done = false;
+    if (!done && ijimDumpEnabled()) {
+        done = true;
+        const char *d = std::getenv("IJIM_TMEM_DUMP_DIR");
+        std::error_code ec;
+        std::filesystem::create_directories(d, ec);
+        state->dumpingTexturesDirectory = d;
+        fprintf(stderr, "[dltexture] tmem dump dir=%s\n", d);
+        fflush(stderr);
+    }
+}
+uint64_t ijimDumpMax() { static const uint64_t v = [](){ const char *e = std::getenv("IJIM_TMEM_DUMP_MAX"); return e ? strtoull(e, nullptr, 10) : uint64_t(0); }(); return v; }
+}
+
 namespace RT64 {
     static void stbi_write_func_ofstream(void *context, void *data, int size) {
         ((std::ofstream *)(context))->write((const char *)(data), size);
@@ -32,6 +57,7 @@ namespace RT64 {
     }
 
     uint64_t TextureManager::uploadTMEM(State *state, const LoadTile &loadTile, TextureCache *textureCache, uint64_t creationFrame, uint16_t byteOffset, uint16_t byteCount, uint16_t width, uint16_t height, uint32_t tlut) {
+        ijimDumpInit(state); // [IJIM dlTexture]
         XXH3_state_t xxh3;
         XXH3_64bits_reset(&xxh3);
         const uint8_t *TMEM = reinterpret_cast<const uint8_t *>(state->rdp->TMEM);
@@ -58,6 +84,7 @@ namespace RT64 {
     }
 
     uint64_t TextureManager::uploadTexture(State *state, const LoadTile &loadTile, TextureCache *textureCache, uint64_t creationFrame, uint16_t width, uint16_t height, uint32_t tlut) {
+        ijimDumpInit(state); // [IJIM dlTexture]
         const uint8_t *TMEM = reinterpret_cast<const uint8_t *>(state->rdp->TMEM);
         uint64_t hash = TMEMHasher::hash(TMEM, loadTile, width, height, tlut, TMEMHasher::CurrentHashVersion);
         if (hashSet.find(hash) == hashSet.end()) {
@@ -80,6 +107,21 @@ namespace RT64 {
 
         // Insert into set regardless of whether the dump is successful or not.
         dumpedSet.insert(hash);
+        // [IJIM dlTexture] Upload census + optional cap.
+        if (ijimDumpEnabled()) {
+            static uint64_t ijimDumpSeq = 0;
+            ++ijimDumpSeq;
+            fprintf(stderr, "[dltexture-upload] seq=%llu hash=%016" PRIx64 " w=%u h=%u tlut=%u tile(fmt=%u siz=%u line=%u tmem=%u pal=%u cmt=%u cms=%u masks=%u maskt=%u shifts=%u shiftt=%u uls=%u ult=%u lrs=%u lrt=%u)\n",
+                (unsigned long long)ijimDumpSeq, hash, width, height, tlut,
+                loadTile.fmt, loadTile.siz, loadTile.line, loadTile.tmem, loadTile.palette,
+                loadTile.cmt, loadTile.cms, loadTile.masks, loadTile.maskt, loadTile.shifts, loadTile.shiftt,
+                loadTile.uls, loadTile.ult, loadTile.lrs, loadTile.lrt);
+            fflush(stderr);
+            const uint64_t ijimMax = ijimDumpMax();
+            if ((ijimMax > 0) && (ijimDumpSeq > ijimMax)) {
+                return;
+            }
+        }
         
         // Dump the entirety of TMEM.
         char baseName[64];

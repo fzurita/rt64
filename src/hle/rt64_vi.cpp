@@ -80,8 +80,9 @@ namespace RT64 {
 
         // Estimate the origin is off by one or two rows.
         if (siz >= G_IM_SIZ_16b) {
+            const uint32_t effectiveWidth = fbSize().x;
             const bool interlacedStep = status.serrate && (vCurrentLine & 0x1);
-            const uint32_t rowBytes = width * (1U << (siz - 1));
+            const uint32_t rowBytes = (effectiveWidth > 0 ? effectiveWidth : width) * (1U << (siz - 1));
             const uint32_t rowCount = interlacedStep ? 2 : 1;
             const uint32_t rowOffset = rowBytes * rowCount;
             if (origin >= rowOffset) {

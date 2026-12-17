@@ -20,6 +20,9 @@
 
 #include "rt64_texture_cache.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 #define ONLY_USE_LOW_MIP_CACHE 0
 
 namespace RT64 {
@@ -369,6 +372,46 @@ namespace RT64 {
             }
             else {
                 it++;
+            }
+        }
+
+        // [IJIM texCache] Size cap: age-only eviction lets distinct-TMEM
+        // uploads from giant walks accumulate unboundedly between
+        // fullSync calls (every entry in a just-recorded walk has age
+        // ~0). Oldest-access entries beyond IJIM_TEXCACHE_MAX (default
+        // 16384 live hashes) are evicted here too; deletion stays
+        // deferred to lockCounter==0 exactly as for age evictions, and
+        // TextureManager::removeHashes frees the hash for re-upload.
+        {
+            static const size_t ijimTexMax = []() {
+                const char *e = std::getenv("IJIM_TEXCACHE_MAX");
+                return (e != nullptr) ? size_t(strtoul(e, nullptr, 10)) : size_t(16384);
+            }();
+            static const bool ijimTexTraceE = (std::getenv("IJIM_TEXCACHE_TRACE") != nullptr);
+            while ((ijimTexMax > 0) && (hashMap.size() > ijimTexMax) && !accessList.empty()) {
+                auto itBack = std::prev(accessList.end());
+                const uint32_t textureIndex = itBack->first;
+                const uint64_t textureHash = hashes[textureIndex];
+                evictedTextures.emplace_back(textures[textureIndex]);
+                textures[textureIndex] = nullptr;
+                textureScales[textureIndex] = { 1.0f, 1.0f };
+                hashes[textureIndex] = 0;
+                creationFrames[textureIndex] = 0;
+                freeSpaces.push_back(textureIndex);
+                listIterators[textureIndex] = accessList.end();
+                hashMap.erase(textureHash);
+                evictedHashes.push_back(textureHash);
+                accessList.erase(itBack);
+                if (textureReplacementReferenceCounted[textureIndex] && (textureReplacements[textureIndex] != nullptr)) {
+                    replacementMap.decrementReference(textureReplacements[textureIndex]);
+                }
+                textureReplacements[textureIndex] = nullptr;
+                textureReplacementShiftedByHalf[textureIndex] = false;
+                textureReplacementReferenceCounted[textureIndex] = false;
+            }
+            if (ijimTexTraceE && !evictedHashes.empty()) {
+                fprintf(stderr, "[texcache] evict n=%zu mapHashes=%zu\n", evictedHashes.size(), hashMap.size());
+                fflush(stderr);
             }
         }
 
@@ -1015,6 +1058,14 @@ namespace RT64 {
                     // Add the textures to the replacement pool as a loaded texture.
                     std::unique_lock lock(textureMapMutex);
                     for (const StreamResult &result : streamResultQueueCopy) {
+                        // [IJIM texCache] A streamed texture whose GPU image
+                        // failed to create (device OOM in giant walks)
+                        // must not poison the map or the barrier list.
+                        if ((result.texture == nullptr) || (result.texture->texture == nullptr)) {
+                            static const bool ijimTexTraceS = (std::getenv("IJIM_TEXCACHE_TRACE") != nullptr);
+                            if (ijimTexTraceS) { fprintf(stderr, "[texcache] DROP null stream result tex=%p gpu=%p path=%s\n", (void *)result.texture, result.texture ? (void *)(result.texture->texture.get()) : nullptr, result.relativePath.c_str()); fflush(stderr); }
+                            continue;
+                        }
                         textureMap.replacementMap.addLoadedTexture(result.texture, result.fileSystemIndex, result.relativePath, !result.fromPreload);
 
                         // Increment texture pool memory used permanently if the texture was preloaded.
@@ -1027,6 +1078,9 @@ namespace RT64 {
 
                 // Add all the pending transition barriers and replacement checks.
                 for (const StreamResult &result : streamResultQueueCopy) {
+                    if ((result.texture == nullptr) || (result.texture->texture == nullptr)) {
+                        continue; // [IJIM texCache] census-dropped above
+                    }
                     afterDecodeBarriers.emplace_back(result.texture->texture.get(), RenderTextureLayout::SHADER_READ);
 
                     auto &streamResolvedPaths = textureMap.replacementMap.fileSystemStreamResolvedPaths[result.fileSystemIndex];
@@ -1040,19 +1094,73 @@ namespace RT64 {
             }
 
             if (!queueCopy.empty() || !resolvedPathQueueCopy.empty() || !afterDecodeBarriers.empty()) {
-                // Create new upload buffers and descriptor heaps to fill out the required size.
                 const size_t queueSize = queueCopy.size();
-                const uint64_t TMEMSize = 0x1000;
+                // [IJIM texCache] Bounded upload slices + batch census.
+                // Upstream processes the whole queue snapshot in one copy
+                // command list + one direct command list: in a giant
+                // Naboo walk the snapshot reaches tens of thousands of
+                // entries, so a single submit creates that many VkImages
+                // (TMEM 1D + decoded RGBA32) before any execute -- device
+                // OOM (vmaCreateImage 0xFFFFFFFE) leaves null VkImages
+                // that barriers() feeds to the driver (gdb fix3: mov
+                // 0x68(%rdx), rdx=0 in dzn from uploadThreadLoop). Slices
+                // of IJIM_TEXCACHE_BATCH (default 256) with execute+wait
+                // between them bound one submit's image creations and
+                // reuse the staging slots; final map state is identical.
+                static const bool ijimTexTrace = (std::getenv("IJIM_TEXCACHE_TRACE") != nullptr);
+                static const size_t ijimBatchCap = []() {
+                    const char *e = std::getenv("IJIM_TEXCACHE_BATCH");
+                    size_t v = (e != nullptr) ? size_t(strtoul(e, nullptr, 10)) : 256;
+                    return (v == 0) ? size_t(256) : v;
+                }();
+                if (ijimTexTrace) {
+                    size_t maxTexels = 0; size_t overCap = 0; size_t maxBytes = 0;
+                    for (const TextureUpload &u : queueCopy) {
+                        size_t texels = size_t(u.width) * size_t(u.height);
+                        if (texels > maxTexels) { maxTexels = texels; }
+                        if (u.decodeTMEM && (texels > 8192)) { overCap++; }
+                        if (u.bytesTMEM.size() > maxBytes) { maxBytes = u.bytesTMEM.size(); }
+                    }
+                    fprintf(stderr, "[texcache] batch queue=%zu resolved=%zu streamRes=%zu mapHashes=%zu mapTex=%zu free=%zu tmemRes=%zu descSets=%d maxTexels=%zu over8192=%zu maxBytesTMEM=%zu\n",
+                        queueSize, resolvedPathQueueCopy.size(), streamResultQueueCopy.size(),
+                        textureMap.hashMap.size(), textureMap.textures.size(), textureMap.freeSpaces.size(),
+                        tmemUploadResources.size(), int(descriptorSets.size()), maxTexels, overCap, maxBytes);
+                    fflush(stderr);
+                }
+                size_t resolvedStart = 0;
+                for (size_t sliceStart = 0; (sliceStart < queueSize) || (sliceStart == 0); sliceStart += ijimBatchCap) {
+                const size_t sliceEnd = std::min(queueSize, sliceStart + ijimBatchCap);
+                const size_t sliceSize = (sliceEnd > sliceStart) ? (sliceEnd - sliceStart) : 0;
+                // Staging buffers sized to the largest TMEM payload in
+                // the slice (normally exactly 0x1000); a bogus oversize
+                // payload must never memcpy past the staging buffer.
+                uint64_t TMEMSize = 0x1000;
+                for (size_t i = sliceStart; i < sliceEnd; i++) {
+                    TMEMSize = std::max(TMEMSize, uint64_t(queueCopy[i].bytesTMEM.size()));
+                }
                 {
                     std::unique_lock queueLock(uploadResourcePoolMutex);
-                    for (size_t i = tmemUploadResources.size(); i < queueSize; i++) {
+                    for (size_t i = tmemUploadResources.size(); i < sliceSize; i++) {
                         tmemUploadResources.emplace_back(uploadResourcePool->createBuffer(RenderBufferDesc::UploadBuffer(TMEMSize)));
+                        tmemUploadSizes.emplace_back(TMEMSize);
+                    }
+                    for (size_t i = 0; i < sliceSize; i++) {
+                        if ((tmemUploadResources[i] == nullptr) || (tmemUploadSizes[i] < TMEMSize)) {
+                            tmemUploadResources[i] = uploadResourcePool->createBuffer(RenderBufferDesc::UploadBuffer(TMEMSize));
+                            tmemUploadSizes[i] = TMEMSize;
+                        }
                     }
                 }
 
-                for (size_t i = descriptorSets.size(); i < queueSize; i++) {
+                for (size_t i = descriptorSets.size(); i < sliceSize; i++) {
                     descriptorSets.emplace_back(std::make_unique<TextureDecodeDescriptorSet>(directWorker->device));
                 }
+                // [IJIM texCache] Decode-dropped textures held alive until
+                // this slice's barriers are recorded+executed (their tmem
+                // is already referenced by beforeDecodeBarriers).
+                std::vector<Texture *> ijimDroppedHold;
+                beforeCopyBarriers.clear();
+                beforeDecodeBarriers.clear();
 
                 // Upload all textures in the queue using the copy worker. It's worth noting the usage of a copy worker during copy texture operations is intentional
                 // to avoid issues with drivers that are not very explicit about where they execute the copy texture operations and end up causing subtle synchronization
@@ -1060,17 +1168,35 @@ namespace RT64 {
                 copyWorker->commandList->begin();
                 textureMapAdditions.clear();
 
-                for (size_t i = 0; i < queueSize; i++) {
+                for (size_t sliceI = sliceStart; sliceI < sliceEnd; sliceI++) {
+                    const size_t i = sliceI - sliceStart;
                     static uint32_t TMEMGlobalCounter = 0;
-                    const TextureUpload &upload = queueCopy[i];
+                    const TextureUpload &upload = queueCopy[sliceI];
                     Texture *newTexture = new Texture();
                     newTexture->creationFrame = upload.creationFrame;
+                    // [IJIM texCache] Bogus decode dimensions cannot have
+                    // come from a 4 KiB TMEM (max 8192 texels at CI4, less
+                    // for wider formats): creating the RGBA32 image would
+                    // OOM the device. Drop with census instead.
+                    const size_t ijimTexels = size_t(upload.width) * size_t(upload.height);
+                    if (upload.decodeTMEM && ((upload.width == 0) || (upload.height == 0) || (ijimTexels > 8192))) {
+                        if (ijimTexTrace) { fprintf(stderr, "[texcache] DROP bogus decode hash=0x%llx w=%u h=%u texels=%zu bytesTMEM=%zu siz=%d fmt=%d\n", (unsigned long long)upload.hash, upload.width, upload.height, ijimTexels, upload.bytesTMEM.size(), int(upload.loadTile.siz), int(upload.loadTile.fmt)); fflush(stderr); }
+                        delete newTexture;
+                        textureMapAdditions.emplace_back(TextureMapAddition{ upload.hash, nullptr });
+                        continue;
+                    }
                     textureMapAdditions.emplace_back(TextureMapAddition{ upload.hash, newTexture });
 
                     newTexture->format = RenderFormat::R8_UINT;
                     newTexture->width = upload.width;
                     newTexture->height = upload.height;
                     newTexture->tmem = copyWorker->device->createTexture(RenderTextureDesc::Texture1D(std::max(uint32_t(upload.bytesTMEM.size()), 1U), 1, newTexture->format));
+                    if (newTexture->tmem == nullptr) {
+                        if (ijimTexTrace) { fprintf(stderr, "[texcache] DROP null tmem texture hash=0x%llx w=%u h=%u\n", (unsigned long long)upload.hash, upload.width, upload.height); fflush(stderr); }
+                        delete newTexture;
+                        textureMapAdditions.back().texture = nullptr;
+                        continue;
+                    }
                     newTexture->tmem->setName("Texture Cache TMEM #" + std::to_string(TMEMGlobalCounter++));
                     newTexture->bytesTMEM = upload.bytesTMEM;
                     newTexture->loadTile = upload.loadTile;
@@ -1079,7 +1205,7 @@ namespace RT64 {
 
                     if (!upload.bytesTMEM.empty()) {
                         void *dstData = tmemUploadResources[i]->map();
-                        memcpy(dstData, upload.bytesTMEM.data(), upload.bytesTMEM.size());
+                        memcpy(dstData, upload.bytesTMEM.data(), std::min(upload.bytesTMEM.size(), size_t(TMEMSize)));
                         tmemUploadResources[i]->unmap();
                     }
 
@@ -1088,10 +1214,16 @@ namespace RT64 {
 
                 copyWorker->commandList->barriers(RenderBarrierStage::COPY, beforeCopyBarriers);
 
-                for (size_t i = 0; i < queueSize; i++) {
-                    const TextureUpload &upload = queueCopy[i];
+                for (size_t sliceI = sliceStart; sliceI < sliceEnd; sliceI++) {
+                    const size_t i = sliceI - sliceStart;
+                    const TextureUpload &upload = queueCopy[sliceI];
                     const uint32_t byteCount = uint32_t(upload.bytesTMEM.size());
                     Texture *dstTexture = textureMapAdditions[i].texture;
+                    if (dstTexture == nullptr) {
+                        // [IJIM texCache] census-dropped in the create loop.
+                        addResolvedPaths(upload.hash, upload.width, upload.height, upload.tlut, upload.loadTile, upload.bytesTMEM, upload.decodeTMEM, resolvedPathQueueCopy);
+                        continue;
+                    }
                     if (byteCount > 0) {
                         copyWorker->commandList->copyTextureRegion(
                             RenderTextureCopyLocation::Subresource(dstTexture->tmem.get()),
@@ -1106,6 +1238,17 @@ namespace RT64 {
                         TextureDecodeDescriptorSet *descSet = descriptorSets[i].get();
                         dstTexture->format = RenderFormat::R8G8B8A8_UNORM;
                         dstTexture->texture = directWorker->device->createTexture(RenderTextureDesc::Texture2D(upload.width, upload.height, 1, dstTexture->format, RenderTextureFlag::STORAGE | RenderTextureFlag::UNORDERED_ACCESS));
+                        if (dstTexture->texture == nullptr) {
+                            // [IJIM texCache] Decoded image OOM: hold the
+                            // Texture (already referenced by
+                            // beforeDecodeBarriers) until slice execute,
+                            // then drop it with census -- never add a
+                            // null-image texture to the map.
+                            if (ijimTexTrace) { fprintf(stderr, "[texcache] DROP null decoded texture hash=0x%llx w=%u h=%u\n", (unsigned long long)upload.hash, upload.width, upload.height); fflush(stderr); }
+                            ijimDroppedHold.push_back(dstTexture);
+                            textureMapAdditions[i].texture = nullptr;
+                            continue;
+                        }
                         dstTexture->texture->setName("Texture Cache RGBA32 #" + std::to_string(TextureGlobalCounter++));
                         descSet->setTexture(descSet->TMEM, dstTexture->tmem.get(), RenderTextureLayout::SHADER_READ);
                         descSet->setTexture(descSet->RGBA32, dstTexture->texture.get(), RenderTextureLayout::GENERAL);
@@ -1116,7 +1259,8 @@ namespace RT64 {
                 }
 
                 replacementMapAdditions.clear();
-                for (const ReplacementResolvedPath &resolvedPath : resolvedPathQueueCopy) {
+                for (size_t ijimResI = resolvedStart; ijimResI < resolvedPathQueueCopy.size(); ijimResI++) {
+                    const ReplacementResolvedPath &resolvedPath = resolvedPathQueueCopy[ijimResI];
                     Texture *replacementTexture = textureMap.replacementMap.getFromRelativePath(resolvedPath.fileSystemIndex, resolvedPath.relativePath);
                     Texture *lowMipCacheTexture = nullptr;
 
@@ -1127,7 +1271,7 @@ namespace RT64 {
                             lowMipCacheTexture = lowMipCacheIt->second.texture;
 
                             // Transition the texture from the low mip cache if it hasn't been transitioned to shader read yet.
-                            if (!lowMipCacheIt->second.transitioned) {
+                            if ((lowMipCacheTexture != nullptr) && (lowMipCacheTexture->texture != nullptr) && !lowMipCacheIt->second.transitioned) {
                                 afterDecodeBarriers.emplace_back(lowMipCacheTexture->texture.get(), RenderTextureLayout::SHADER_READ);
                                 lowMipCacheIt->second.transitioned = true;
                             }
@@ -1162,10 +1306,20 @@ namespace RT64 {
                         else if (textureMap.replacementMap.fileSystems[resolvedPath.fileSystemIndex]->load(resolvedPath.relativePath, replacementBytes)) {
                             replacementUploadResources.emplace_back();
                             replacementTexture = TextureCache::loadTextureFromBytes(copyWorker->device, copyWorker->commandList.get(), replacementBytes, replacementUploadResources.back());
-                            textureMapMutex.lock();
-                            textureMap.replacementMap.addLoadedTexture(replacementTexture, resolvedPath.fileSystemIndex, resolvedPath.relativePath, true);
-                            textureMapMutex.unlock();
-                            afterDecodeBarriers.emplace_back(replacementTexture->texture.get(), RenderTextureLayout::SHADER_READ);
+                            // [IJIM texCache] loadTextureFromBytes returns
+                            // nullptr on failure/OOM; never deref it into
+                            // the barrier list or the replacement map.
+                            if ((replacementTexture == nullptr) || (replacementTexture->texture == nullptr)) {
+                                if (ijimTexTrace) { fprintf(stderr, "[texcache] DROP null replacement texture path=%s\n", resolvedPath.relativePath.c_str()); fflush(stderr); }
+                                delete replacementTexture;
+                                replacementTexture = nullptr;
+                            }
+                            else {
+                                textureMapMutex.lock();
+                                textureMap.replacementMap.addLoadedTexture(replacementTexture, resolvedPath.fileSystemIndex, resolvedPath.relativePath, true);
+                                textureMapMutex.unlock();
+                                afterDecodeBarriers.emplace_back(replacementTexture->texture.get(), RenderTextureLayout::SHADER_READ);
+                            }
                         }
                     }
 
@@ -1188,9 +1342,11 @@ namespace RT64 {
 
                 const ShaderRecord &textureDecode = shaderLibrary->textureDecode;
                 bool pipelineSet = false;
-                for (size_t i = 0; i < queueSize; i++) {
-                    const TextureUpload &upload = queueCopy[i];
-                    if (upload.decodeTMEM) {
+                for (size_t sliceI = sliceStart; sliceI < sliceEnd; sliceI++) {
+                    const size_t i = sliceI - sliceStart;
+                    const TextureUpload &upload = queueCopy[sliceI];
+                    Texture *decodeTex = textureMapAdditions[i].texture;
+                    if (upload.decodeTMEM && (decodeTex != nullptr) && (decodeTex->texture != nullptr)) {
                         if (!pipelineSet) {
                             directWorker->commandList->setPipeline(textureDecode.pipeline.get());
                             directWorker->commandList->setComputePipelineLayout(textureDecode.pipelineLayout.get());
@@ -1235,6 +1391,9 @@ namespace RT64 {
                 {
                     std::unique_lock lock(textureMapMutex);
                     for (const TextureMapAddition &addition : textureMapAdditions) {
+                        if (addition.texture == nullptr) {
+                            continue; // [IJIM texCache] census-dropped entry
+                        }
                         textureMap.add(addition.hash, addition.texture->creationFrame, addition.texture);
                     }
 
@@ -1244,6 +1403,16 @@ namespace RT64 {
 
                     textureMap.replacementMap.evict(textureMap.evictedTextures);
                 }
+
+                resolvedStart = resolvedPathQueueCopy.size();
+                afterDecodeBarriers.clear();
+                for (Texture *ijimDropped : ijimDroppedHold) {
+                    delete ijimDropped;
+                }
+                if (queueSize == 0) {
+                    break; // resolved/stream-only batch: one slice suffices
+                }
+                } // [IJIM texCache] slice loop
 
                 // Make the new queue the remaining subsection of the upload queue that wasn't processed in this batch.
                 {

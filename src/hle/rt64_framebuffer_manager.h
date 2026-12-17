@@ -160,6 +160,19 @@ namespace RT64 {
         };
 
         std::unordered_map<uint32_t, Framebuffer> framebuffers;
+        // [IJIM fbLifecycle fix] Retired (discarded) rendered FB
+        // extents, capped. performDiscards erases Framebuffer
+        // objects whose RAM ranges later FBs may inherit (measured:
+        // 0x229000 erased from the fullSync manager before the
+        // 0x25b000 first pair, defeating the overlap arm). The
+        // get() overlap arm consults this registry as well.
+        struct IjimRetiredFb {
+            uint32_t start = 0;
+            uint32_t end = 0;
+            uint32_t width = 0;
+            uint32_t siz = 0;
+        };
+        std::vector<IjimRetiredFb> ijimRetiredFbs;
         std::unordered_map<uint64_t, TileCopy> tileCopies;
         std::unordered_map<uint64_t, uint64_t> reinterpretTileCache;
         std::unique_ptr<RenderTexture> dummyTLUTTexture;

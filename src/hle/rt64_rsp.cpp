@@ -1092,7 +1092,7 @@ namespace RT64 {
 
         // Swap the indices around if and only if front face culling is enabled.
         if ((geometryMode & cullBothMask) == cullFrontMask) {
-            uint8_t swap = c;
+            uint32_t swap = c;
             c = a;
             a = swap;
         }

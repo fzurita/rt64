@@ -32,15 +32,68 @@ namespace RT64 {
 
     Framebuffer &FramebufferManager::get(uint32_t address, uint8_t siz, uint32_t width, uint32_t height) {
         auto &fb = framebuffers[address];
+        // [IJIM fbLifecycle census] Capture pre-mutation state: this
+        // address-keyed Framebuffer survives width/siz changes; only
+        // maxHeight/readHeight reset. Log transitions (+ watched
+        // addresses) so stale-field provenance across 640->448->256
+        // is measurable. Env-gated, zero default behavior change.
+        static const bool ijimFblc = (std::getenv("IJIM_FBLC") != nullptr);
+        const uint32_t ijimOldW = fb.width, ijimOldH = fb.height, ijimOldMaxH = fb.maxHeight, ijimOldReadH = fb.readHeight;
+        const uint8_t ijimOldSiz = fb.siz;
+        const uint64_t ijimOldTs = fb.lastWriteTimestamp;
+        const int ijimOldLwt = int(fb.lastWriteType);
+        const bool ijimWatched = (address == 0x25b000u) || (address == 0x277000u) || (address == 0x229000u);
         fb.widthChanged = (fb.width != width);
         fb.sizChanged = (fb.siz != siz);
 
         if (fb.widthChanged || fb.sizChanged) {
             fb.maxHeight = height;
             fb.readHeight = 0;
+            // [IJIM fbLifecycle fix] Width/siz repurpose lifecycle
+            // invalidation (FBLIFECYCLE_FINDINGS R-FP1): this
+            // address-keyed Framebuffer otherwise carries geometry-
+            // bound state across the change -- nativeTarget readback
+            // buffer (old row width), RAMHash/RAMBytes basis,
+            // modifiedBytes, lastWrite* -- corrupting updateScreen's
+            // RAM-diff upload and fullSync's first-pair RAM re-read
+            // (stale retired-mode pixels reinterpreted at new stride,
+            // then frozen: census proved exactly ONE pair ever renders
+            // into the 256-phase target). Reset the geometry-bound
+            // state and flag the first pair at new geometry so
+            // fullSync clears instead of uploading stale RAM.
+            // IJIM_FBLC_KEEP_STALE_RAM=1 restores upstream behavior.
+            static const bool ijimKeepStale = (std::getenv("IJIM_FBLC_KEEP_STALE_RAM") != nullptr);
+            if (!ijimKeepStale) {
+                // First-ever creation (old width 0) also lands here;
+                // flagging it would skip the legit first RAM upload
+                // for a brand-new FB. Only flag real repurposes
+                // (overlap arm below handles inherited-range cases).
+                if (ijimOldW != 0) {
+                    fb.ijimWidthResetPending = true;
+                }
+                // NOTE (measured, this lane): every broader reset
+                // attempted here -- RAMBytes clamp/zero (uploadRAM
+                // discard test then erases the FB mid-flight),
+                // nativeTarget.resetBufferHistory, RAMHash=0,
+                // discardLastWrite() -- destabilized the 448-phase
+                // giant walks (device loss, bisected via
+                // IJIM_FBLC_KEEP_STALE_RAM=1 which passed to vi8021).
+                // The proven core fix is ONLY the pending-flag
+                // RAM-upload skip in fullSync; geometry-bound fields
+                // stay with upstream's own resets (readHeight=0 above,
+                // renderSetup history reset, hashTracking recompute).
+            }
         }
         else {
             fb.maxHeight = std::max(fb.maxHeight, height);
+        }
+        if (ijimFblc && (ijimWatched || fb.widthChanged || fb.sizChanged)) {
+            fprintf(stderr, "[fblc-get] addr=0x%x oldWxHx siz=%ux%u@%u maxH=%u readH=%u lwt=%d ts=%llu -> new w=%u h=%u siz=%u wChg=%d sizChg=%d wt=%llu\n",
+                address, ijimOldW, ijimOldH, uint32_t(ijimOldSiz), ijimOldMaxH, ijimOldReadH,
+                ijimOldLwt, (unsigned long long)ijimOldTs,
+                width, height, uint32_t(siz), fb.widthChanged ? 1 : 0, fb.sizChanged ? 1 : 0,
+                (unsigned long long)writeTimestamp);
+            fflush(stderr);
         }
 
         fb.height = fb.maxHeight;
@@ -48,6 +101,65 @@ namespace RT64 {
         fb.width = width;
         fb.addressStart = address;
         fb.addressEnd = fb.addressStart + fb.imageRowBytes(width) * fb.height;
+        // [IJIM fbLifecycle fix, overlap arm] A brand-new FB whose
+        // RAM range overlaps an already-rendered FB at different
+        // geometry inherits that FB's retired-mode pixels (0x25b000
+        // first pair: range inside 0x229000's 448-wide allocation).
+        // Flag it identically. Rendered-only filter (lastWriteType)
+        // excludes garbage-walk FB entries with insane extents.
+        {
+            static const bool ijimKeepStale2 = (std::getenv("IJIM_FBLC_KEEP_STALE_RAM") != nullptr);
+            if (!ijimKeepStale2 && (ijimOldW == 0) && !fb.ijimWidthResetPending) {
+                for (auto &ijimEntry : framebuffers) {
+                    Framebuffer &ijimOther = ijimEntry.second;
+                    if (ijimEntry.first == address) continue;
+                    // Full containment only (0x25b000's range inside
+                    // 0x229000's retired allocation): partial overlaps
+                    // are the normal adjacent boot-FB layout and must
+                    // keep their first RAM upload (measured: broader
+                    // overlaps disturbed boot-phase walks).
+                    // Extents computed from geometry fields, NOT
+                    // other.addressEnd: resetTracking() zeroes
+                    // maxHeight between frames, transiently shrinking
+                    // addressEnd (measured: arm missed 0x25b000).
+                    const uint32_t ijimOtherEnd = ijimOther.addressStart +
+                        ijimOther.imageRowBytes(ijimOther.width) * std::max(ijimOther.maxHeight, ijimOther.height);
+                    const uint32_t ijimFbEnd = address + ((width << siz >> 1) * height);
+                    if ((ijimOther.lastWriteType != Framebuffer::Type::None) &&
+                        (fb.addressStart >= ijimOther.addressStart) &&
+                        (ijimFbEnd <= ijimOtherEnd) &&
+                        ((ijimOther.width != fb.width) || (ijimOther.siz != fb.siz))) {
+                        fb.ijimWidthResetPending = true;
+                        if (ijimFblc) {
+                            fprintf(stderr, "[fblc-overlap-pending] addr=0x%x w=%u siz=%u overlaps rendered 0x%x w=%u siz=%u\n",
+                                address, fb.width, uint32_t(fb.siz), ijimEntry.first, ijimOther.width, uint32_t(ijimOther.siz));
+                            fflush(stderr);
+                        }
+                        break;
+                    }
+                }
+                // Retired-extent registry arm: the overlapping FB may
+                // already have been discarded/erased from this manager
+                // (measured: 0x229000 gone from the fullSync manager by
+                // the first 0x25b000 get, present in the other manager).
+                if (!fb.ijimWidthResetPending) {
+                    const uint32_t ijimFbEnd2 = address + ((width << siz >> 1) * height);
+                    for (const IjimRetiredFb &ijimRec : ijimRetiredFbs) {
+                        if ((fb.addressStart >= ijimRec.start) &&
+                            (ijimFbEnd2 <= ijimRec.end) &&
+                            ((ijimRec.width != fb.width) || (ijimRec.siz != fb.siz))) {
+                            fb.ijimWidthResetPending = true;
+                            if (ijimFblc) {
+                                fprintf(stderr, "[fblc-overlap-pending-retired] addr=0x%x w=%u siz=%u inside retired rendered 0x%x w=%u siz=%u\n",
+                                    address, fb.width, uint32_t(fb.siz), ijimRec.start, ijimRec.width, ijimRec.siz);
+                                fflush(stderr);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         return fb;
     }
 
@@ -420,8 +532,8 @@ namespace RT64 {
         // Relative offset of the image start to the framebuffer start.
         const uint32_t offset = addressStart - fb->addressStart;
 
-        // This will be the same size for 4 and 8 byte formats.
-        const uint32_t pixelSize = 1 << fb->siz >> 1;
+        // This will be the same size for 4 and 8 bit formats (guard against 0 for G_IM_SIZ_4b).
+        const uint32_t pixelSize = std::max(1U, 1U << fb->siz >> 1);
 
         // The offset is not aligned to the pixel size. It's not possible to make a direct copy.
         if ((offset % pixelSize) != 0) {
@@ -856,6 +968,36 @@ namespace RT64 {
         size_t fbIndex = 0;
         for (size_t i = 0; i < differentFbsCount; i++) {
             Framebuffer *fb = differentFbs[i];
+            // [IJIM fbLifecycle fix] First RAM-diff upload after a
+            // width/siz repurpose (or inherited-range creation):
+            // guest RAM holds retired-mode pixels; uploading them
+            // resurrects stale content into the (just-cleared) target
+            // via WriteChanges every frame (measured: fullSync skip
+            // alone left frames pixel-identical tan, md5 bf1fb0ea).
+            // Skip once, consume the flag, adopt the current hash so
+            // checkRAM does not re-present this FB every frame.
+            // Flag is never set under IJIM_FBLC_KEEP_STALE_RAM=1.
+            if (fb->ijimWidthResetPending) {
+                static const bool ijimFblcUp = (std::getenv("IJIM_FBLC") != nullptr);
+                // Flag intentionally NOT consumed here (measured:
+                // guest RAM at repurposed FBs is rewritten with
+                // retired-mode content repeatedly -- FBRAW dumps flip
+                // zero<->stale across captures -- so a one-shot skip
+                // resurrects the stale image within frames). While
+                // pending, this FB is RDP-draws-only; RAM-diff uploads
+                // are suppressed and the current hash adopted each
+                // time. Tradeoff documented in FBLIFECYCLE_FINDINGS;
+                // IJIM_FBLC_KEEP_STALE_RAM=1 restores upstream.
+                if (fb->RAMBytes > 0) {
+                    fb->RAMHash = XXH3_64bits(&RDRAM[fb->addressStart], fb->RAMBytes);
+                }
+                if (ijimFblcUp) {
+                    fprintf(stderr, "[fblc-uploadram-skip] addr=0x%x w=%u RAMBytes=%u (stale retired-mode upload suppressed)\n",
+                        fb->addressStart, fb->width, fb->RAMBytes);
+                    fflush(stderr);
+                }
+                continue;
+            }
             const uint8_t *fbRAM = &RDRAM[fb->addressStart];
             const FramebufferChange::Type fbChangeType = (fb->lastWriteFmt == G_IM_FMT_DEPTH) ? FramebufferChange::Type::Depth : FramebufferChange::Type::Color;
             FramebufferChange &fbChange = fbChangePool.use(renderWorker, fbChangeType, fb->width, fb->height, shaderLibrary->usesHDR);
@@ -1078,6 +1220,21 @@ namespace RT64 {
         for (uint32_t address : discards) {
             auto it = framebuffers.find(address);
             if (it != framebuffers.end()) {
+                // [IJIM fbLifecycle fix] Remember rendered extents
+                // (see header): later FBs reusing this RAM range at
+                // different geometry must not upload its stale pixels.
+                Framebuffer &ijimFb = it->second;
+                if (ijimFb.lastWriteType != Framebuffer::Type::None) {
+                    IjimRetiredFb ijimRec;
+                    ijimRec.start = ijimFb.addressStart;
+                    ijimRec.end = ijimFb.addressStart + ijimFb.imageRowBytes(ijimFb.width) * std::max(ijimFb.maxHeight, ijimFb.height);
+                    ijimRec.width = ijimFb.width;
+                    ijimRec.siz = ijimFb.siz;
+                    ijimRetiredFbs.push_back(ijimRec);
+                    if (ijimRetiredFbs.size() > 64) {
+                        ijimRetiredFbs.erase(ijimRetiredFbs.begin());
+                    }
+                }
                 framebuffers.erase(it);
             }
         }

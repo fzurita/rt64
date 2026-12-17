@@ -5,6 +5,9 @@
 #include "rt64_render_target.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <unistd.h>
 
 #include "gbi/rt64_f3d.h"
 #include "shared/rt64_fb_common.h"
@@ -54,7 +57,15 @@ namespace RT64 {
     }
 
     bool RenderTarget::resize(RenderWorker *worker, uint32_t newWidth, uint32_t newHeight) {
+        // IJIM fbResize lane: env-gated resize census (IJIM_FBRESIZE_TRACE=1).
+        static const bool ijimFbzTrace = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
         const bool insufficientSize = (width < newWidth) || (height < newHeight);
+        if (ijimFbzTrace) {
+            fprintf(stderr, "[fbz-resize] tid=%ld target=%p addrForName=0x%x type=%d old=%ux%u req=%ux%u tex=%p -> %s\n", (long)gettid(),
+                (void *)this, addressForName, int(type), width, height, newWidth, newHeight,
+                texture ? (void *)texture.get() : nullptr, insufficientSize ? "RESIZE" : "noop");
+            fflush(stderr);
+        }
         if (insufficientSize) {
             // Pick the biggest width and height out of the current size and the new size.
             newWidth = std::max(width, newWidth);
@@ -246,6 +257,16 @@ namespace RT64 {
     }
 
     void RenderTarget::copyFromChanges(RenderWorker *worker, const FramebufferChange &fbChange, uint32_t fbWidth, uint32_t fbHeight, uint32_t rowStart, const ShaderLibrary *shaderLibrary) {
+        // IJIM fbResize lane: env-gated change-object census.
+        static const bool ijimFbzTraceC = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+        if (ijimFbzTraceC && (fbWidth == 448 || width == 448)) {
+            fprintf(stderr, "[fbz-copyfromchanges] tid=%ld target=%p addr=0x%x WxH=%ux%u tex=%p fbW=%u fbH=%u rowStart=%u changeId=%llu changeWxH=%ux%u pixelTex=%p boolTex=%p\n", (long)gettid(),
+                (void *)this, addressForName, width, height, texture ? (void *)texture.get() : nullptr, fbWidth, fbHeight, rowStart,
+                (unsigned long long)fbChange.id, fbChange.width, fbChange.height,
+                fbChange.pixelTexture ? (void *)fbChange.pixelTexture.get() : nullptr,
+                fbChange.booleanTexture ? (void *)fbChange.booleanTexture.get() : nullptr);
+            fflush(stderr);
+        }
         assert(worker != nullptr);
         assert(fbChange.used);
 

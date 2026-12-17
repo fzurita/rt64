@@ -59,6 +59,10 @@ namespace RT64 {
         bool rdramChanged;
         bool interpolationEnabled;
         bool everUsedAsDepth;
+        // [IJIM fbLifecycle fix] Set by FramebufferManager::get() on
+        // width/siz change; consumed by State::fullSync's first pair
+        // at the new geometry (stale-RAM upload skip). See patch.
+        bool ijimWidthResetPending = false;
 
         Framebuffer();
         ~Framebuffer();

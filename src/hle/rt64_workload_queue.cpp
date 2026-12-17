@@ -8,6 +8,9 @@
 
 #include "rt64_present_queue.h"
 
+#include <cstdio>
+#include <cstdlib>
+
 #define ENABLE_HIGH_RESOLUTION_RENDERER 1
 
 namespace RT64 {
@@ -601,20 +604,83 @@ namespace RT64 {
                 fbManager.performDiscards(fbPair.startFbDiscards);
             }
             
+            // IJIM workSeg lane: optional segmentation of the workload render
+            // into bounded sub-batches (IJIM_WSEG_CAP pairs per execute;
+            // 0/default = unsegmented upstream behavior) plus an env-gated
+            // per-pair census (IJIM_PAIR_TRACE=1). A Naboo door walk builds
+            // one workload with ~663 framebuffer pairs; upstream adds all
+            // pairs (retaining 2 descriptor sets per pair regardless of
+            // reuse) and records+renders them in a single command buffer,
+            // which correlates with D3D12 device loss on Mesa Dozen/WSL.
+            // Chunking mirrors the proven State::fullSync segment pattern
+            // (reset -> add -> record -> execute -> wait per segment):
+            // rendering is sequential and every chunk is fenced by wait(),
+            // so sub-batching is semantically neutral; with cap=0 the chunk
+            // loop runs exactly once and is byte-for-byte the upstream flow.
+            static const uint32_t ijimWsegCap = []() {
+                const char *e = getenv("IJIM_WSEG_CAP");
+                return (e != nullptr) ? uint32_t(strtoul(e, nullptr, 10)) : 0u;
+            }();
+            static const bool ijimPairTrace = (getenv("IJIM_PAIR_TRACE") != nullptr);
+            if (ijimPairTrace) {
+                std::unordered_set<uint32_t> distinctColors;
+                for (uint32_t f = 0; f < fbPairCount; f++) {
+                    distinctColors.insert(workload.fbPairs[f].colorImage.address);
+                }
+                fprintf(stderr, "[pairtrace] workload fbPairs=%u gameCalls=%u distinctColorAddrs=%u wsegCap=%u\n",
+                    fbPairCount, workload.gameCallCount, uint32_t(distinctColors.size()), ijimWsegCap);
+                fflush(stderr);
+            }
+            uint32_t ijimChunkStart = 0;
+            bool ijimFirstChunk = true;
+            do {
+            uint32_t ijimChunkEnd = fbPairCount;
+            if ((ijimWsegCap > 0) && (ijimChunkStart + ijimWsegCap < ijimChunkEnd)) {
+                ijimChunkEnd = ijimChunkStart + ijimWsegCap;
+            }
+
             // Add all framebuffer pairs to the framebuffer renderer and setup the operations.
-            scratchFbChangePool.reset();
-            fbManager.resetOperations();
+            // IJIM workSeg: the fb-change pool and fb-manager operation state
+            // are reset only before chunk 0 (they were populated for ALL pairs
+            // by the setup loop above; resetting them mid-workload would free
+            // change objects still referenced by later pairs' record pass).
+            // This differs from State::fullSync, whose segment loop re-runs
+            // setupOperations per segment after its resets.
+            if (ijimFirstChunk) {
+                scratchFbChangePool.reset();
+                fbManager.resetOperations();
+            }
+            else {
+                // [IJIM texCache] Write-history parity with the State
+                // path (fbResize per-segment resetBufferHistory): the
+                // previous chunk was executed and waited above, so its
+                // writeback buffers are consumed; reset every tracked
+                // target's history before recording the next chunk
+                // instead of appending per-pair readback buffers for
+                // the whole workload.
+                for (auto &fbEntry : fbManager.framebuffers) {
+                    fbEntry.second.nativeTarget.resetBufferHistory();
+                }
+            }
             framebufferRenderer->resetFramebuffers(ext.workloadGraphicsWorker, ubershadersVisible, workload.extended.ditherNoiseStrength, targetManager.multisampling);
 
 #       if RT_ENABLED
-            if (workloadConfig.raytracingEnabled) {
+            if (ijimFirstChunk && workloadConfig.raytracingEnabled) {
                 framebufferRenderer->resetRaytracing(ext.rtShaderCache, ext.blueNoiseTexture);
             }
 #       endif
 
-            for (uint32_t f = 0; f < fbPairCount; f++) {
+            for (uint32_t f = ijimChunkStart; f < ijimChunkEnd; f++) {
                 const FramebufferPair &fbPair = workload.fbPairs[f];
-                if (getTargetsFromPair(f)) {
+                const bool ijimValidTargets = getTargetsFromPair(f);
+                if (ijimPairTrace) {
+                    fprintf(stderr, "[pairtrace] f=%u valid=%d color=0x%08x w=%u siz=%u fmt=%u depth=0x%08x calls=%u proj=%u\n",
+                        f, (int)ijimValidTargets, fbPair.colorImage.address, fbPair.colorImage.width,
+                        fbPair.colorImage.siz, fbPair.colorImage.fmt, fbPair.depthImage.address,
+                        fbPair.gameCallCount, fbPair.projectionCount);
+                    fflush(stderr);
+                }
+                if (ijimValidTargets) {
                     RenderFramebufferStorage &fbStorage = renderFramebufferManager->get(fbKey, colorTarget, (depthTarget != nullptr) ? depthTarget : dummyDepthTarget.get());
                     FramebufferRenderer::DrawParams drawParams;
                     drawParams.worker = ext.workloadGraphicsWorker;
@@ -645,6 +711,7 @@ namespace RT64 {
                 gameCallCursor += fbPair.gameCallCount;
             }
 
+            if (ijimFirstChunk) {
             // Create all GPU tile mappings and upload them.
             if (!workload.drawData.gpuTiles.empty()) {
                 std::pair<size_t, size_t> gpuTileRange;
@@ -696,17 +763,30 @@ namespace RT64 {
                 ext.rtShaderCache->setNextState();
             }
 #       endif
+            } // ijimFirstChunk: tiles/uploaders prepared once, before chunk 0 records
 
             workerMutex.lock();
             ext.workloadGraphicsWorker->commandList->begin();
             ext.workloadGraphicsWorker->commandList->resetQueryPool(queryPool.get(), 0, 2);
             ext.workloadGraphicsWorker->commandList->writeTimestamp(queryPool.get(), 0);
             framebufferRenderer->endFramebuffers(ext.workloadGraphicsWorker, &workload.drawBuffers, &workload.outputBuffers, workloadConfig.raytracingEnabled);
-            framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
-            
+            {
+                static const std::vector<BufferUploader *> ijimEmptyUploaders;
+                if (ijimFirstChunk) {
+                    framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, bufferUploaders, processRSP ? rspProcessor.get() : nullptr, processWorldVertices ? vertexProcessor.get() : nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
+                }
+                else {
+                    // IJIM workSeg: uploads/processors were recorded and fenced
+                    // in chunk 0; later chunks only re-record per-chunk
+                    // framebuffer setup (shader uploads happen in
+                    // endFramebuffers above and are waited per chunk).
+                    framebufferRenderer->recordSetup(ext.workloadGraphicsWorker, ijimEmptyUploaders, nullptr, nullptr, &workload.outputBuffers, workloadConfig.raytracingEnabled);
+                }
+            }
+
             // Record all framebuffer pairs.
             uint32_t framebufferIndex = 0;
-            for (uint32_t f = 0; f < fbPairCount; f++) {
+            for (uint32_t f = ijimChunkStart; f < ijimChunkEnd; f++) {
                 const FramebufferPair &fbPair = workload.fbPairs[f];
                 bool validTargets = getTargetsFromPair(f);
                 fbManager.recordOperations(ext.workloadGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
@@ -843,6 +923,10 @@ namespace RT64 {
             ext.workloadGraphicsWorker->execute();
             ext.workloadGraphicsWorker->wait();
             workerMutex.unlock();
+
+            ijimFirstChunk = false;
+            ijimChunkStart = ijimChunkEnd;
+            } while ((ijimWsegCap > 0) && (ijimChunkStart < fbPairCount));
 
             // Update the GPU profiler with the results from the timestamps of the frame.
             queryPool->queryResults();

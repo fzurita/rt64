@@ -2,7 +2,10 @@
 // RT64
 //
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 
 #include "rt64_native_target.h"
 
@@ -214,9 +217,14 @@ namespace RT64 {
         // Read the modified count by executing and waiting.
         uint32_t modifiedCount = 0;
         if (hasCurrentResource) {
+            // IJIM fbResize lane: this mid-record end/execute/wait is a
+            // prime suspect at the width transition -- mark it.
+            static const bool ijimFbzTraceM = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+            if (ijimFbzTraceM && (width == 448)) { fprintf(stderr, "[fbz-copyfromram-MIDEXECUTE] tid=%ld w=%u h=%u rowStart=%u\n", (long)gettid(), width, height, rowStart); fflush(stderr); }
             worker->commandList->end();
             worker->execute();
             worker->wait();
+            if (ijimFbzTraceM && (width == 448)) { fprintf(stderr, "[fbz-copyfromram-MIDEXECUTE-done] w=%u\n", width); fflush(stderr); }
             worker->commandList->begin();
             RenderRange readRange(0, sizeof(uint32_t));
             uint32_t *readbackData = reinterpret_cast<uint32_t *>(changeReadbackBuffer->map(0, &readRange));
@@ -232,6 +240,19 @@ namespace RT64 {
     }
 
     void NativeTarget::copyToNative(RenderWorker *worker, RenderTarget *srcTarget, uint32_t rowWidth, uint32_t rowStart, uint32_t rowEnd, uint8_t siz, uint8_t fmt, uint32_t ditherPattern, uint32_t ditherRandomSeed, const ShaderLibrary *shaderLibrary) {
+        // IJIM fbResize lane: env-gated copyToNative census. Prints for
+        // 448-width rows (the R-FG1a3 transition) and full-height rows.
+        static const bool ijimFbzTraceN = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
+        const bool fbzN = ijimFbzTraceN && (rowWidth == 448);
+        if (fbzN) {
+            fprintf(stderr, "[fbz-copytonative-enter] tid=%ld srcTarget=%p addr=0x%x WxH=%ux%u tex=%p resolved=%p rowW=%u rows=%u-%u siz=%d fmt=%d readHist=%zu/%u writeHist=%zu/%u\n", (long)gettid(),
+                (void *)srcTarget, srcTarget ? srcTarget->addressForName : 0u, srcTarget ? srcTarget->width : 0u, srcTarget ? srcTarget->height : 0u,
+                (srcTarget && srcTarget->texture) ? (void *)srcTarget->texture.get() : nullptr,
+                (srcTarget && srcTarget->resolvedTexture) ? (void *)srcTarget->resolvedTexture.get() : nullptr,
+                rowWidth, rowStart, rowEnd, int(siz), int(fmt), readBufferHistory.size(), readBufferHistoryCount,
+                writeBufferHistory.size(), writeBufferHistoryCount);
+            fflush(stderr);
+        }
         assert(worker != nullptr);
 
         srcTarget->resolveTarget(worker, shaderLibrary);
@@ -355,6 +376,7 @@ namespace RT64 {
         const uint64_t regionBufferOffset = getNativeSize(rowWidth, rowStart, siz);
         const uint64_t regionBufferSize = getNativeSize(rowWidth, rowEnd - rowStart, siz);
         worker->commandList->copyBufferRegion(writeBuffer.nativeReadbackBuffer->at(regionBufferOffset), readBuffer->nativeBuffer->at(regionBufferOffset), regionBufferSize);
+        if (fbzN) { fprintf(stderr, "[fbz-copytonative-done] rowW=%u rows=%u-%u\n", rowWidth, rowStart, rowEnd); fflush(stderr); }
     }
 
     void NativeTarget::copyToRAM(uint32_t rowStart, uint32_t rowEnd, uint32_t width, uint8_t siz, uint8_t *data) {

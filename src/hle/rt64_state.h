@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "xxHash/xxh3.h"
 
 #include "common/rt64_emulator_configuration.h"
@@ -81,6 +83,16 @@ namespace RT64 {
         std::unique_ptr<RSPProcessor> rspProcessor;
         std::vector<interop::PointLight> scriptLights;
         uint64_t workloadCounter;
+        // [IJIM fbResize] Serializes State entry points. Upstream RT64
+        // calls Interpreter::processDisplayLists and State::updateScreen
+        // from one thread; pc_port drives updateScreen from its capture
+        // thread while the door thread interprets display lists, so both
+        // record on ext.framebufferGraphicsWorker's command list and
+        // touch the same framebuffer/target/native-target objects
+        // concurrently (R-FG1a3 driver segfault at random record points).
+        // Recursive because fullSync's present-early tail calls
+        // updateScreen on the interpreting thread.
+        mutable std::recursive_mutex ijimStateMutex;
         std::vector<uint64_t> evictedTextureHashes;
         std::unique_ptr<RenderTarget> dummyDepthTarget;
         DrawCall drawCall;
@@ -117,6 +129,7 @@ namespace RT64 {
         std::filesystem::path dumpingTexturesDirectory;
         bool configurationSaveQueued = false;
         uint64_t workloadId = 0;
+        uint64_t lastPresentedWorkloadId = 0;
         uint64_t presentId = 0;
         uint32_t ditherRandomSeed = 0;
         uint32_t renderFlagSampleCount = 0;
