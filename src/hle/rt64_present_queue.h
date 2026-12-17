@@ -28,6 +28,9 @@ namespace RT64 {
             const ShaderLibrary *shaderLibrary = nullptr;
             UserConfiguration::GraphicsAPI createdGraphicsAPI = UserConfiguration::GraphicsAPI::OptionCount;
             bool swapChainPresentWaitEnabled = false;
+            // [IJIM offline] Skip vkQueuePresentKHR; copy the final swap
+            // chain image to a readback buffer instead (offlineReadback).
+            bool offline = false;
         };
 
         External ext;
@@ -54,6 +57,9 @@ namespace RT64 {
         std::vector<std::unique_ptr<RenderCommandSemaphore>> drawSemaphores;
         std::unique_ptr<VIRenderer> viRenderer;
         std::unique_ptr<Inspector> inspector;
+        // [IJIM offline] Lazily sized staging buffer for final-image copies.
+        std::unique_ptr<RenderBuffer> offlineReadbackBuffer;
+        uint64_t offlineReadbackBufferSize = 0;
         ProfilingTimer presentProfiler = ProfilingTimer(120);
         Timestamp presentTimestamp;
         VIHistory viHistory;
@@ -68,6 +74,9 @@ namespace RT64 {
         void waitForPresentId(uint64_t waitId);
         void setup(const External &ext);
         void threadPresent(const Present &present, bool &swapChainValid);
+        // [IJIM offline] Copy a completed swap chain texture to CPU memory
+        // and publish it in SharedQueueResources (bumps offlineCaptureSeq).
+        void offlineReadback(RenderTexture *texture);
         void skipInterpolation();
         void notifyPresentId(const Present &present);
         void threadAdvanceBarrier();

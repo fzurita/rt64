@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <condition_variable>
 #include <mutex>
+#include <vector>
 
 #include "common/rt64_common.h"
 #include "common/rt64_emulator_configuration.h"
@@ -57,6 +59,18 @@ namespace RT64 {
         std::mutex interpolatedMutex;
         std::condition_variable interpolatedCondition;
         std::mutex workloadMutex;
+
+        // [IJIM offline] Final-image readback filled by the present thread
+        // (see PresentQueue::offlineReadback). offlinePixels is tight
+        // BGRA8 rows of offlineWidth x offlineHeight; offlineCaptureSeq
+        // increments once per completed copy.
+        bool offlineMode = false;
+        std::mutex offlineMutex;
+        std::condition_variable offlineCondition;
+        uint64_t offlineCaptureSeq = 0;
+        uint32_t offlineWidth = 0;
+        uint32_t offlineHeight = 0;
+        std::vector<uint8_t> offlinePixels;
 
         void setSwapChainSize(uint32_t width, uint32_t height) {
             std::scoped_lock<std::mutex> configurationLock(configurationMutex);

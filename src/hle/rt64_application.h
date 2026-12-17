@@ -41,6 +41,12 @@ namespace RT64 {
         bool detectDataPath = true;
         bool useConfigurationFile = true;
         bool developerMode = false; // [IJIM SDL3 port] programmatic override
+        // [IJIM offline] True offscreen mode: the swap chain is created
+        // headless (desc.headless), PresentQueue never presents and instead
+        // copies each final image into SharedQueueResources::offlinePixels.
+        // The caller is responsible for forcing a non-display SDL video
+        // driver (e.g. SDL_VIDEODRIVER=offscreen) before setup().
+        bool offlineMode = false;
     };
 
     struct Application : public ApplicationWindow::Listener {
@@ -157,6 +163,12 @@ namespace RT64 {
         SetupResult setup(uint32_t threadId);
         void processDisplayLists(uint8_t *memory, uint32_t dlStartAddress, uint32_t dlEndAddress, bool isHLE);
         void updateScreen();
+        // [IJIM offline] Latest completed offline readback sequence (0 = none).
+        uint64_t offlineCaptureSeq() const;
+        // [IJIM offline] Block until a readback with sequence > afterSeq
+        // completes (bounded by timeoutMs), then copy its pixels out.
+        // Returns false on timeout / when offline mode is disabled.
+        bool waitOfflineCapture(uint64_t afterSeq, std::vector<uint8_t> &bgra, uint32_t &width, uint32_t &height, int timeoutMs);
         void destroyShaderCache();
         void updateMultisampling();
         void end();

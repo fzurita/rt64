@@ -330,8 +330,11 @@ namespace RT64 {
         swapChainDesc.renderWindow = appWindow->windowHandle;
         swapChainDesc.format = RenderFormat::B8G8R8A8_UNORM;
         swapChainDesc.textureCount = (userConfig.displayBuffering == UserConfiguration::DisplayBuffering::Triple) ? 3 : 2;
+        // [IJIM offline] Headless surface: images are render targets for
+        // readback only and are never presented (see PresentQueue).
+        swapChainDesc.headless = appConfig.offlineMode;
 
-        if (device->getCapabilities().presentWait) {
+        if (!appConfig.offlineMode && device->getCapabilities().presentWait) {
             // Enable present wait if supported by the device. We specify a max latency of 1 as we use it to wait right before the next
             // presentation call is issued.
             // 
@@ -430,6 +433,7 @@ namespace RT64 {
         sharedQueueResources->setSwapChainRate(appWindow->getRefreshRate());
         sharedQueueResources->renderTargetManager.setMultisampling(multisampling);
         sharedQueueResources->renderTargetManager.setUsesHDR(usesHDR);
+        sharedQueueResources->offlineMode = appConfig.offlineMode; // [IJIM offline]
 
         WorkloadQueue::External workloadExt;
         workloadExt.device = device.get();
@@ -459,6 +463,7 @@ namespace RT64 {
         presentExt.shaderLibrary = shaderLibrary.get();
         presentExt.createdGraphicsAPI = chosenGraphicsAPI;
         presentExt.swapChainPresentWaitEnabled = swapChainDesc.enablePresentWait;
+        presentExt.offline = appConfig.offlineMode; // [IJIM offline]
         presentQueue->setup(presentExt);
 
         // Configure the state to use all the created components.
@@ -522,7 +527,7 @@ namespace RT64 {
 #       endif
 
             if (isHLE) {
-                interpreter->processDisplayLists(dlStartAddress, dlStart);
+                interpreter->processDisplayLists(dlStartAddress, dlStart, dlEnd);
             }
             else {
                 interpreter->processRDPLists(dlStartAddress, dlStart, dlEnd);
@@ -550,6 +555,35 @@ namespace RT64 {
         appWindow->sdlCheckFilterInstallation();
         screenApiProfiler.logAndRestart();
         state->updateScreen(core.decodeVI(), false);
+    }
+
+    // [IJIM offline] Offline readback accessors (see rt64_application.h).
+    uint64_t Application::offlineCaptureSeq() const {
+        if (sharedQueueResources == nullptr) {
+            return 0;
+        }
+        const std::scoped_lock lock(sharedQueueResources->offlineMutex);
+        return sharedQueueResources->offlineCaptureSeq;
+    }
+
+    bool Application::waitOfflineCapture(uint64_t afterSeq, std::vector<uint8_t> &bgra, uint32_t &width, uint32_t &height, int timeoutMs) {
+        if ((sharedQueueResources == nullptr) || !sharedQueueResources->offlineMode) {
+            return false;
+        }
+
+        SharedQueueResources &shared = *sharedQueueResources;
+        std::unique_lock<std::mutex> lock(shared.offlineMutex);
+        const bool ready = shared.offlineCondition.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&]() {
+            return shared.offlineCaptureSeq > afterSeq;
+        });
+        if (!ready) {
+            return false;
+        }
+
+        bgra = shared.offlinePixels;
+        width = shared.offlineWidth;
+        height = shared.offlineHeight;
+        return true;
     }
 
     void Application::destroyShaderCache() {

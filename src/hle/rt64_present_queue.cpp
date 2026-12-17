@@ -232,6 +232,18 @@ namespace RT64 {
 
                 RenderTargetKey colorTargetKey(fbAddress, scratchFb.width, scratchFb.siz, Framebuffer::Type::Color);
                 colorTarget = &targetManager.get(colorTargetKey, true);
+                // [IJIM titleRaster] If DL rendering already produced a
+                // non-empty target for this exact VI key, present it
+                // instead of clearing it and uploading stale RAM. This
+                // happens when the shared FramebufferManager never
+                // learned the FB (RDP-only writes generate no RAM-change
+                // operations for performOperations), so find() above
+                // misses even though texrects drew into this target.
+                // The scratch path below keys the same target, so
+                // resize+clear would destroy the rendered frame.
+                bool haveRenderedTarget = !colorTarget->isEmpty() &&
+                    (uint32_t(colorTarget->width) == uint32_t(scratchFb.width));
+                if (!haveRenderedTarget) {
                 colorTarget->resize(ext.presentGraphicsWorker, scratchFb.width, scratchFb.height);
                 colorTarget->resolutionScale = { 1.0f, 1.0f };
                 colorTarget->downsampleMultiplier = 1;
@@ -250,6 +262,7 @@ namespace RT64 {
                 }
 
                 scratchFbChangePool.reset();
+                }
 
                 if (!present.paused && (viHistory.top().vi != present.screenVI)) {
                     viHistory.pushVI(present.screenVI, fbSize.x);
@@ -300,7 +313,17 @@ namespace RT64 {
 
             uint32_t swapChainIndex = 0;
             const bool presentFrame = (i < framesToPresent) && swapChainValid;
-            if (presentFrame) {
+            if (presentFrame && ext.offline) {
+                // [IJIM offline] Manual cycle: no vkAcquireNextImageKHR
+                // (it blocks with UINT64_MAX once every image is acquired
+                // and none is presented) and no vkQueuePresentKHR to the
+                // headless surface (FIFO headless present stalls
+                // intermittently). Reuse image 0; the readback copy below
+                // completes on the present worker fence before redraw.
+                swapChainIndex = 0;
+                swapChainValid = true;
+            }
+            else if (presentFrame) {
                 swapChainValid = ext.swapChain->acquireTexture(acquiredSemaphore.get(), &swapChainIndex);
             }
 
@@ -360,13 +383,26 @@ namespace RT64 {
                         inspector->draw(commandList);
                     }
                     
+                    // [IJIM offline] No acquire: nothing to wait on, and no
+                    // present will consume a signal semaphore. Fence only.
                     commandList->barriers(RenderBarrierStage::NONE, RenderTextureBarrier(swapChainTexture, RenderTextureLayout::PRESENT));
                     commandList->end();
                     const RenderCommandList *commandList = ext.presentGraphicsWorker->commandList.get();
-                    RenderCommandSemaphore *waitSemaphore = acquiredSemaphore.get();
-                    RenderCommandSemaphore *signalSemaphore = drawSemaphores[swapChainIndex].get();
-                    ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, &waitSemaphore, 1, &signalSemaphore, 1, ext.presentGraphicsWorker->commandFence.get());
+                    if (ext.offline) {
+                        ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, nullptr, 0, nullptr, 0, ext.presentGraphicsWorker->commandFence.get());
+                    }
+                    else {
+                        RenderCommandSemaphore *waitSemaphore = acquiredSemaphore.get();
+                        RenderCommandSemaphore *signalSemaphore = drawSemaphores[swapChainIndex].get();
+                        ext.presentGraphicsWorker->commandQueue->executeCommandLists(&commandList, 1, &waitSemaphore, 1, &signalSemaphore, 1, ext.presentGraphicsWorker->commandFence.get());
+                    }
                     ext.presentGraphicsWorker->wait();
+                }
+
+                // [IJIM offline] The final image is complete on the present
+                // worker; copy it to CPU memory instead of presenting it.
+                if (ext.offline) {
+                    offlineReadback(swapChainTexture);
                 }
             }
 
@@ -389,7 +425,11 @@ namespace RT64 {
                 notifyPresentId(present);
             }
 
-            if (presentFrame && swapChainValid) {
+            // [IJIM offline] Never present in offline mode: the readback
+            // copy above captured this frame, and with manual image
+            // cycling (no acquire) there is no image to release --
+            // vkQueuePresentKHR to a FIFO headless surface stalls.
+            if (!ext.offline && presentFrame && swapChainValid) {
                 // Wait until the approximate time the next present should be at the current intended rate.
                 if ((presentTimestamp != Timestamp()) && (targetRate > 0) && (targetRate > viOriginalRate)) {
                     Timer::preciseSleepUntil(presentTimestamp + std::chrono::nanoseconds(1'000'000'000 / targetRate));
@@ -405,6 +445,52 @@ namespace RT64 {
                 presentProfiler.logAndRestart();
             }
         }
+    }
+
+    // [IJIM offline] Copy the completed swap chain texture (B8G8R8A8_UNORM,
+    // tight rows) into SharedQueueResources for the host capture path.
+    // Runs on the present thread right after the present worker's fence
+    // wait, so no other queue can be touching the image.
+    void PresentQueue::offlineReadback(RenderTexture *texture) {
+        SharedQueueResources &shared = *ext.sharedResources;
+        const uint32_t width = ext.swapChain->getWidth();
+        const uint32_t height = ext.swapChain->getHeight();
+        if ((texture == nullptr) || (width == 0) || (height == 0)) {
+            return;
+        }
+
+        const uint64_t neededSize = uint64_t(width) * height * 4;
+        if ((offlineReadbackBuffer == nullptr) || (offlineReadbackBufferSize < neededSize)) {
+            offlineReadbackBuffer = ext.device->createBuffer(RenderBufferDesc::ReadbackBuffer(neededSize));
+            offlineReadbackBufferSize = neededSize;
+        }
+
+        {
+            RenderWorkerExecution workerExecution(ext.presentGraphicsWorker);
+            RenderCommandList *commandList = ext.presentGraphicsWorker->commandList.get();
+            commandList->barriers(RenderBarrierStage::COPY, RenderTextureBarrier(texture, RenderTextureLayout::COPY_SOURCE));
+            commandList->copyTextureRegion(
+                RenderTextureCopyLocation::PlacedFootprint(offlineReadbackBuffer.get(), RenderFormat::B8G8R8A8_UNORM, width, height, 1, width),
+                RenderTextureCopyLocation::Subresource(texture));
+        }
+
+        std::vector<uint8_t> pixels((size_t)neededSize);
+        void *mapped = offlineReadbackBuffer->map();
+        if (mapped == nullptr) {
+            fprintf(stderr, "[RT64-offline] readback buffer map failed (%ux%u)\n", width, height);
+            return;
+        }
+        memcpy(pixels.data(), mapped, pixels.size());
+        offlineReadbackBuffer->unmap();
+
+        {
+            const std::scoped_lock lock(shared.offlineMutex);
+            shared.offlinePixels = std::move(pixels);
+            shared.offlineWidth = width;
+            shared.offlineHeight = height;
+            shared.offlineCaptureSeq++;
+        }
+        shared.offlineCondition.notify_all();
     }
 
     void PresentQueue::skipInterpolation() {
