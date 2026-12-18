@@ -412,6 +412,7 @@ namespace RT64 {
             cacheWorkloadCursor = -1;
             cacheWorldCount = 0;
             wr32(0x11C, 0);
+            wr32(0x120, 0);
             wr32(0x128, 0);
             wr32(0x12C, 0);
             wr32(0x158, 0xFFFFFFFFu);
@@ -1884,7 +1885,16 @@ namespace RT64 {
 
         static void setOtherModeL(State *state, DisplayList **dl) {
             if ((((*dl)->w0 >> 23) & 1u) != rd32(0x11C)) return;
-            fieldInsert(state, (*dl)->w0, (*dl)->w1);
+            uint32_t w1 = (*dl)->w1;
+            // [IJIM] When per-sector portal scissor is bypassed (DMEM 0x120 != 0),
+            // force Z_CMP=1 (bit 4) on opaque depth-writing sector draws (Z_UPD=1,
+            // FORCE_BL=0) so behind-wall/under-floor sectors cannot paint over
+            // foreground geometry.
+            if (rd32(0x120) != 0u && (state->rdp->otherMode.L & 4u) == 0u &&
+                (w1 & 0x20u) != 0u && (w1 & 0x4000u) == 0u) {
+                w1 |= 0x10u;
+            }
+            fieldInsert(state, (*dl)->w0, w1);
         }
 
         void texture(State *state, DisplayList **dl) {
@@ -1925,7 +1935,7 @@ namespace RT64 {
             case 0x58C:
                 pendingCall = w1;
                 break;
-            case 0x0EC: case 0x11C: case 0x128: case 0x12C: case 0x154:
+            case 0x0EC: case 0x11C: case 0x120: case 0x128: case 0x12C: case 0x154:
             case 0x158: case 0x15C: case 0x5A8: case 0x5B0: case 0x5B4:
                 break;
             default: {
