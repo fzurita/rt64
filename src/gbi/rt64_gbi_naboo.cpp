@@ -56,18 +56,74 @@ namespace RT64 {
         static constexpr uint32_t NABOO_DMEM_FOG_OFF          = 0x164u;
         static constexpr uint32_t NABOO_DMEM_VTX_BUF          = 0x170u;
         static constexpr uint32_t NABOO_DMEM_GEOM_STATE_37E   = 0x37Eu;
+        static constexpr uint32_t NABOO_DMEM_COLOR_LUT        = 0x380u;
+        static constexpr uint32_t NABOO_DMEM_SIZE_LUT         = 0x480u;
         static constexpr uint32_t NABOO_DMEM_LIGHT_MODE       = 0x58Bu;
         static constexpr uint32_t NABOO_DMEM_PENDING_SUBDL    = 0x58Cu;
         static constexpr uint32_t NABOO_DMEM_POST_LIGHT_TINT  = 0x5A8u;
         static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_LO    = 0x5B0u;
         static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_HI    = 0x5B4u;
+        static constexpr uint32_t NABOO_DMEM_MP_SCALE         = 0x5C8u;
         static constexpr uint32_t NABOO_DMEM_LIGHT_BUF        = 0xB00u;
+        static constexpr uint32_t NABOO_DMEM_WRAP_BASE        = 0xC00u;
+        static constexpr uint32_t NABOO_DMEM_WRAP_SIZE        = 0xC08u;
         static constexpr uint32_t NABOO_DMEM_PARTICLE_STATE   = 0xC10u;
+        static constexpr uint32_t NABOO_DMEM_RAND_MASK        = 0xC18u;
+        static constexpr uint32_t NABOO_DMEM_RAND_OFF         = 0xC20u;
+        static constexpr uint32_t NABOO_DMEM_TEXRECT_CLIP     = 0xC28u;
         static constexpr uint32_t NABOO_DMEM_COLOR_SCRATCH    = 0xD40u;
         static constexpr uint32_t NABOO_DMEM_STREAM_PTR       = 0xFD4u;
         static constexpr uint32_t NABOO_DMEM_STREAM_NEXT      = 0xFD8u;
         static constexpr uint32_t NABOO_DMEM_STREAM_REM       = 0xFDCu;
         static constexpr uint32_t NABOO_STREAM_CHUNK_BYTES    = 0x100u;
+        static constexpr uint32_t NABOO_DMEM_ADDR_MASK        = 0x0FFFu;
+        static constexpr uint32_t NABOO_RDRAM_ADDR_MASK       = 0x00FFFFFFu;
+        static constexpr uint32_t NABOO_GEOM_USER_MASK        = 0x3FFFFFFFu;
+
+        /* OtherModeL bit masks used by the sector-Z compare guard. */
+        static constexpr uint32_t NABOO_OML_CVG_X_ALPHA       = 0x0004u;
+        static constexpr uint32_t NABOO_OML_Z_CMP             = 0x0010u;
+        static constexpr uint32_t NABOO_OML_Z_UPD             = 0x0020u;
+        static constexpr uint32_t NABOO_OML_FORCE_BL          = 0x4000u;
+
+        /* Particle physics mode flags (0x05:27 params[5] low 16 bits). */
+        static constexpr uint32_t NABOO_PARTICLE_NO_WRITEBACK = 0x0004u;
+        static constexpr uint32_t NABOO_PARTICLE_WRAP_BOUNDS  = 0x0008u;
+        static constexpr uint32_t NABOO_PARTICLE_COLOR_IDX    = 0x0020u;
+        static constexpr uint32_t NABOO_PARTICLE_SIZE_IDX     = 0x0040u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL1_AGE     = 0x0080u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL1_DIRECT  = 0x0200u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL1_MASK    = 0x0380u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL2_AGE     = 0x0400u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL2_DIRECT  = 0x1000u;
+        static constexpr uint32_t NABOO_PARTICLE_VEL2_MASK    = 0x1C00u;
+        static constexpr uint32_t NABOO_PARTICLE_FREEZE_AGE   = 0x2000u;
+        static constexpr uint32_t NABOO_PARTICLE_RESPAWN      = 0x4000u;
+
+        /* Naboo GBI command opcodes. */
+        enum NabooGbiOpcode : uint8_t {
+            NABOO_OP_MOVEMEM           = 0x01,
+            NABOO_OP_SETDLISTADDR      = 0x02,
+            NABOO_OP_NOOP_03           = 0x03,
+            NABOO_OP_NOOP_04           = 0x04,
+            NABOO_OP_GEOMETRY_GEN      = 0x05,
+            NABOO_OP_RUNDL             = 0x06,
+            NABOO_OP_BRANCHDL          = 0x07,
+            NABOO_OP_TRI2              = 0xB4,
+            NABOO_OP_JUMPDL            = 0xB5,
+            NABOO_OP_CLEARGEOMETRYMODE = 0xB6,
+            NABOO_OP_SETGEOMETRYMODE   = 0xB7,
+            NABOO_OP_ENDDL             = 0xB8,
+            NABOO_OP_SETOTHERMODE_L    = 0xB9,
+            NABOO_OP_SETOTHERMODE_H    = 0xBA,
+            NABOO_OP_TEXTURE           = 0xBB,
+            NABOO_OP_MOVEWORD          = 0xBC,
+            NABOO_OP_NOOP_BD           = 0xBD,
+            NABOO_OP_DEFERRED_BE       = 0xBE,
+            NABOO_OP_TRI1              = 0xBF,
+            NABOO_OP_TEXRECT           = 0xE4,
+            NABOO_OP_TEXRECTFLIP       = 0xE5
+        };
 
         static constexpr uint32_t NABOO_CMD_MOVEMEM_VP        = 0x0101300Fu;
         static constexpr uint32_t NABOO_CMD_MOVEMEM_MTX_MAIN  = 0x0105C03Fu;
@@ -1601,7 +1657,7 @@ namespace RT64 {
             const uint64_t xScale = MX * ((params[7] >> 16) & 0xFFFFu) * vpx;
             const uint64_t MY = ((params[4] & 0xFFFFu) << 16) | (params[5] & 0xFFFFu);
             const uint64_t yScale = MY * (params[7] & 0xFFFFu) * vpy;
-            const uint32_t mp = rd32(0x5C8);
+            const uint32_t mp = rd32(NABOO_DMEM_MP_SCALE);
             const uint64_t Q = (params[6] & 0xFFFF0000u) | ((mp >> 16) & 0xFFFFu);
             const uint64_t R = ((params[6] & 0xFFFFu) << 16) | (mp & 0xFFFFu);
             const uint32_t colorScale = params[3];
@@ -1618,7 +1674,7 @@ namespace RT64 {
                 uint32_t K = params[8];
                 uint32_t B = params[9] & 0xFFu;
                 for (uint32_t b = 0; b < B; ++b) {
-                    K = texrectGenVertexMask(state, K, 0xC28u + b * 0x10u, vtxPhys);
+                    K = texrectGenVertexMask(state, K, NABOO_DMEM_TEXRECT_CLIP + b * 0x10u, vtxPhys);
                 }
                 for (uint32_t i = 0; i < 32; ++i) {
                     const uint32_t bit = K & 1u;
@@ -1646,8 +1702,8 @@ namespace RT64 {
                     const uint32_t inv_w = 0xFFFFFFFFu / w_i;
 
                     // DMEM 0x480 holds Rs3dLoUvPair {s16 u, s16 v} (native-LE u16 pair).
-                    const uint32_t sizeAddr = 0x480u + uint32_t(sizeIdx);
-                    if (sizeAddr + 4u > 0x1000u) continue;
+                    const uint32_t sizeAddr = NABOO_DMEM_SIZE_LUT + uint32_t(sizeIdx);
+                    if (sizeAddr + 4u > NABOO_DMEM_SIZE) continue;
                     const uint32_t A = rd16LE(sizeAddr + 0);
                     const uint32_t C = rd16LE(sizeAddr + 2);
 
@@ -1685,8 +1741,8 @@ namespace RT64 {
                     const int32_t z_i = std::clamp(int32_t(z_f * 32768.0f), 0, 0x7FFF);
                     state->rdp->setPrimDepth(uint16_t(z_i), 0);
 
-                    const uint32_t colAddr = 0x380u + uint32_t(colIdx);
-                    if (colAddr + 4u <= 0x1000u) {
+                    const uint32_t colAddr = NABOO_DMEM_COLOR_LUT + uint32_t(colIdx);
+                    if (colAddr + 4u <= NABOO_DMEM_SIZE) {
                         // DMEM 0x380 particle palette is raw linear {R,G,B,A} bytes.
                         const uint32_t r = (uint32_t(dmem[colAddr + 0]) * ((colorScale >> 24) & 0xFFu)) >> 8;
                         const uint32_t g = (uint32_t(dmem[colAddr + 1]) * ((colorScale >> 16) & 0xFFu)) >> 8;
@@ -1709,16 +1765,16 @@ namespace RT64 {
 
         static void genParticlesVertices(State *state, const uint32_t *params) {
             // 0x05 mode 0x27 (F5INDI_GenParticlesVertices): RSP-side particle physics update.
-            const uint32_t statePhys = params[3] & 0xFFFFFFu;
-            const uint32_t vtxPhys = params[2] & 0xFFFFFFu;
-            const uint32_t lightPhys = (params[1] >> 8) & 0xFFFFFFu;
+            const uint32_t statePhys = params[3] & NABOO_RDRAM_ADDR_MASK;
+            const uint32_t vtxPhys = params[2] & NABOO_RDRAM_ADDR_MASK;
+            const uint32_t lightPhys = (params[1] >> 8) & NABOO_RDRAM_ADDR_MASK;
             if (statePhys + 8u > RDRAMSize || vtxPhys + 256u > RDRAMSize) return;
 
-            memcpy(dmem + 0xC10u, state->fromRDRAM(statePhys), 8);
-            const uint32_t L = rd32(0xC10u);
+            memcpy(dmem + NABOO_DMEM_PARTICLE_STATE, state->fromRDRAM(statePhys), 8);
+            const uint32_t L = rd32(NABOO_DMEM_PARTICLE_STATE);
             if (L == 0) return;
 
-            memcpy(dmem + 0x170u, state->fromRDRAM(vtxPhys), 256);
+            memcpy(dmem + NABOO_DMEM_VTX_BUF, state->fromRDRAM(vtxPhys), 256);
             const uint32_t corrector = params[0] & 0xFFFFu;
             const uint32_t M = params[5] & 0xFFFFu;
 
@@ -1727,13 +1783,13 @@ namespace RT64 {
             particleClock += 137u;
 
             for (uint32_t count = 0; count < 32; ++count) {
-                const uint32_t vtxAddr   = 0x170u + count * 8u;
-                const uint32_t lightAddr = 0xB00u + count * 8u;
+                const uint32_t vtxAddr   = NABOO_DMEM_VTX_BUF + count * 8u;
+                const uint32_t lightAddr = NABOO_DMEM_LIGHT_BUF + count * 8u;
                 if (((L >> count) & 1u) == 0) continue;
 
                 uint16_t F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + uint32_t(rd16LE(lightAddr + 2)) * corrector) << 4) >> 16);
                 bool endCycle = false;
-                if ((M & 0x2000u) == 0) {
+                if ((M & NABOO_PARTICLE_FREEZE_AGE) == 0) {
                     int16_t F1;
                     int guard = 0;
                     do {
@@ -1743,17 +1799,17 @@ namespace RT64 {
                             wr16LE(lightAddr + 0, F);
                             // Retail ov_27:1e7c (byte +6 = size index) & 1e8c (byte +7 = color index).
                             const uint8_t idxByte = static_cast<uint8_t>((F >> 4) & 0xFCu);
-                            if ((M & 0x40u) != 0) dmem[vtxAddr + 6] = idxByte;
-                            if ((M & 0x20u) != 0) dmem[vtxAddr + 7] = idxByte;
+                            if ((M & NABOO_PARTICLE_SIZE_IDX) != 0) dmem[vtxAddr + 6] = idxByte;
+                            if ((M & NABOO_PARTICLE_COLOR_IDX) != 0) dmem[vtxAddr + 7] = idxByte;
                         } else {
                             wr16LE(lightAddr + 0, 0);
-                            if ((M & 0x4000u) != 0) {
+                            if ((M & NABOO_PARTICLE_RESPAWN) != 0) {
                                 // Retail ov_27:1e34-1e54: shifts are cumulative (0, >>3, >>9) + lane 3 offset.
                                 const uint32_t c = (particleClock * 1664525u + count * 1013904223u);
-                                wr16LE(vtxAddr + 0, uint16_t((c & rd16LE(0xC18)) + rd16LE(0xC20)));
-                                wr16LE(vtxAddr + 2, uint16_t(((c >> 3) & rd16LE(0xC1A)) + rd16LE(0xC22)));
-                                wr16LE(vtxAddr + 4, uint16_t(((c >> 9) & rd16LE(0xC1C)) + rd16LE(0xC24)));
-                                wr16LE(vtxAddr + 6, uint16_t((rd16LE(vtxAddr + 6) & rd16LE(0xC1E)) + rd16LE(0xC26)));
+                                wr16LE(vtxAddr + 0, uint16_t((c & rd16LE(NABOO_DMEM_RAND_MASK + 0)) + rd16LE(NABOO_DMEM_RAND_OFF + 0)));
+                                wr16LE(vtxAddr + 2, uint16_t(((c >> 3) & rd16LE(NABOO_DMEM_RAND_MASK + 2)) + rd16LE(NABOO_DMEM_RAND_OFF + 2)));
+                                wr16LE(vtxAddr + 4, uint16_t(((c >> 9) & rd16LE(NABOO_DMEM_RAND_MASK + 4)) + rd16LE(NABOO_DMEM_RAND_OFF + 4)));
+                                wr16LE(vtxAddr + 6, uint16_t((rd16LE(vtxAddr + 6) & rd16LE(NABOO_DMEM_RAND_MASK + 6)) + rd16LE(NABOO_DMEM_RAND_OFF + 6)));
                             } else {
                                 Q |= (1u << count);
                                 endCycle = true;
@@ -1766,35 +1822,35 @@ namespace RT64 {
                     uint32_t X = (uint32_t(uint16_t(rds16LE(vtxAddr + 0))) << 12) + uint32_t(int32_t(int16_t(params[4] >> 16)) * int32_t(corrector));
                     uint32_t Y = (uint32_t(uint16_t(rds16LE(vtxAddr + 2))) << 12) + uint32_t(int32_t(int16_t(params[4] & 0xFFFFu)) * int32_t(corrector));
                     uint32_t Z = (uint32_t(uint16_t(rds16LE(vtxAddr + 4))) << 12) + uint32_t(int32_t(int16_t(params[5] >> 16)) * int32_t(corrector));
-                    if ((M & 0x0380u) != 0) {
+                    if ((M & NABOO_PARTICLE_VEL1_MASK) != 0) {
                         uint32_t off = count * 8u;
-                        if ((M & 0x0200u) == 0) {
-                            off = ((M & 0x080u) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 4]) << 3);
+                        if ((M & NABOO_PARTICLE_VEL1_DIRECT) == 0) {
+                            off = ((M & NABOO_PARTICLE_VEL1_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 4]) << 3);
                         }
-                        if (0x380u + off + 6u <= 0x1000u) {
-                            X += uint32_t(int32_t(rds16LE(0x380u + off + 0)) * int32_t(corrector));
-                            Y += uint32_t(int32_t(rds16LE(0x380u + off + 2)) * int32_t(corrector));
-                            Z += uint32_t(int32_t(rds16LE(0x380u + off + 4)) * int32_t(corrector));
+                        if (NABOO_DMEM_COLOR_LUT + off + 6u <= NABOO_DMEM_SIZE) {
+                            X += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 0)) * int32_t(corrector));
+                            Y += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 2)) * int32_t(corrector));
+                            Z += uint32_t(int32_t(rds16LE(NABOO_DMEM_COLOR_LUT + off + 4)) * int32_t(corrector));
                         }
                     }
-                    if ((M & 0x1C00u) != 0) {
+                    if ((M & NABOO_PARTICLE_VEL2_MASK) != 0) {
                         uint32_t off = count * 8u;
-                        if ((M & 0x1000u) == 0) {
-                            off = ((M & 0x0400u) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 5]) << 3);
+                        if ((M & NABOO_PARTICLE_VEL2_DIRECT) == 0) {
+                            off = ((M & NABOO_PARTICLE_VEL2_AGE) != 0) ? ((F >> 4) & 0xF8u) : (uint32_t(dmem[lightAddr + 5]) << 3);
                         }
-                        if (0x480u + off + 6u <= 0x1000u) {
-                            X += uint32_t(int32_t(rds16LE(0x480u + off + 0)) * int32_t(corrector));
-                            Y += uint32_t(int32_t(rds16LE(0x480u + off + 2)) * int32_t(corrector));
-                            Z += uint32_t(int32_t(rds16LE(0x480u + off + 4)) * int32_t(corrector));
+                        if (NABOO_DMEM_SIZE_LUT + off + 6u <= NABOO_DMEM_SIZE) {
+                            X += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 0)) * int32_t(corrector));
+                            Y += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 2)) * int32_t(corrector));
+                            Z += uint32_t(int32_t(rds16LE(NABOO_DMEM_SIZE_LUT + off + 4)) * int32_t(corrector));
                         }
                     }
                     int16_t nx = static_cast<int16_t>((X << 4) >> 16);
                     int16_t ny = static_cast<int16_t>((Y << 4) >> 16);
                     int16_t nz = static_cast<int16_t>((Z << 4) >> 16);
-                    if ((M & 0x0008u) != 0) {
+                    if ((M & NABOO_PARTICLE_WRAP_BOUNDS) != 0) {
                         // Retail ov_27:1f18 (vlt) & 1f24 (vge): wrap into [b, b + s).
-                        const int16_t bx = rds16LE(0xC00), by = rds16LE(0xC02), bz = rds16LE(0xC04);
-                        const int16_t sx = rds16LE(0xC08), sy = rds16LE(0xC0A), sz = rds16LE(0xC0C);
+                        const int16_t bx = rds16LE(NABOO_DMEM_WRAP_BASE + 0), by = rds16LE(NABOO_DMEM_WRAP_BASE + 2), bz = rds16LE(NABOO_DMEM_WRAP_BASE + 4);
+                        const int16_t sx = rds16LE(NABOO_DMEM_WRAP_SIZE + 0), sy = rds16LE(NABOO_DMEM_WRAP_SIZE + 2), sz = rds16LE(NABOO_DMEM_WRAP_SIZE + 4);
                         if (nx < bx) nx = int16_t(nx + sx); else if (nx >= bx + sx) nx = int16_t(nx - sx);
                         if (ny < by) ny = int16_t(ny + sy); else if (ny >= by + sy) ny = int16_t(ny - sy);
                         if (nz < bz) nz = int16_t(nz + sz); else if (nz >= bz + sz) nz = int16_t(nz - sz);
@@ -1806,7 +1862,7 @@ namespace RT64 {
             }
 
             memcpy(state->fromRDRAM(vtxPhys), dmem + NABOO_DMEM_VTX_BUF, 256);
-            if ((M & 0x04u) == 0) {
+            if ((M & NABOO_PARTICLE_NO_WRITEBACK) == 0) {
                 const uint32_t newL = L & (~Q);
                 memcpy(state->fromRDRAM(statePhys), &newL, 4);
                 // Retail ov_27:1f84-1f90 writes back the full 256-byte particle state block.
@@ -1905,13 +1961,13 @@ namespace RT64 {
 
         static void setGeometryMode(State *state, DisplayList **dl) {
             // Preserve NABOO_SMOOTH_BIT; never let guest clear or set sentinel bits.
-            state->rsp->setGeometryMode((*dl)->w1 & 0x3FFFFFFFu);
+            state->rsp->setGeometryMode((*dl)->w1 & NABOO_GEOM_USER_MASK);
         }
 
         static void clearGeometryMode(State *state, DisplayList **dl) {
             // Naboo 0xB6 w1 is an AND mask (F5INDI_ClearGeometryMode: ~w1).
             // Protect NABOO_SMOOTH_BIT so Naboo's Gouraud vertex colors stay smooth.
-            state->rsp->clearGeometryMode((~(*dl)->w1) & 0x3FFFFFFFu);
+            state->rsp->clearGeometryMode((~(*dl)->w1) & NABOO_GEOM_USER_MASK);
         }
 
         static void fieldInsert(State *state, uint32_t w0, uint32_t w1) {
@@ -1943,9 +1999,9 @@ namespace RT64 {
             // force Z_CMP=1 (bit 4) on opaque depth-writing sector draws (Z_UPD=1,
             // FORCE_BL=0) so behind-wall/under-floor sectors cannot paint over
             // foreground geometry.
-            if (rd32(NABOO_DMEM_SCISSOR_BYPASS) != 0u && (state->rdp->otherMode.L & 4u) == 0u &&
-                (w1 & 0x20u) != 0u && (w1 & 0x4000u) == 0u) {
-                w1 |= 0x10u;
+            if (rd32(NABOO_DMEM_SCISSOR_BYPASS) != 0u && (state->rdp->otherMode.L & NABOO_OML_CVG_X_ALPHA) == 0u &&
+                (w1 & NABOO_OML_Z_UPD) != 0u && (w1 & NABOO_OML_FORCE_BL) == 0u) {
+                w1 |= NABOO_OML_Z_CMP;
             }
             fieldInsert(state, (*dl)->w0, w1);
         }
@@ -1965,7 +2021,7 @@ namespace RT64 {
         }
 
         void moveWord(State *state, DisplayList **dl) {
-            const uint32_t dest = (*dl)->w0 & 0xFFFu;
+            const uint32_t dest = (*dl)->w0 & NABOO_DMEM_ADDR_MASK;
             const uint32_t w1 = (*dl)->w1;
             wr32(dest, w1);
             switch (dest) {
@@ -2023,7 +2079,7 @@ namespace RT64 {
         static uint32_t texRectStretchBits[TEXRECT_STRETCH_WORDS] = {};
 
         void setTexRectStretch(uint32_t dlPhys, bool stretch) {
-            const uint32_t slot = (dlPhys & 0x00FFFFFFu) >> 3;
+            const uint32_t slot = (dlPhys & NABOO_RDRAM_ADDR_MASK) >> 3;
             const uint32_t wordIdx = slot >> 5;
             if (wordIdx >= TEXRECT_STRETCH_WORDS) return;
             const uint32_t mask = 1u << (slot & 31u);
@@ -2035,7 +2091,7 @@ namespace RT64 {
         }
 
         static inline bool isTexRectStretch(uint32_t dlPhys) {
-            const uint32_t slot = (dlPhys & 0x00FFFFFFu) >> 3;
+            const uint32_t slot = (dlPhys & NABOO_RDRAM_ADDR_MASK) >> 3;
             const uint32_t wordIdx = slot >> 5;
             if (wordIdx >= TEXRECT_STRETCH_WORDS) return false;
             return (texRectStretchBits[wordIdx] & (1u << (slot & 31u))) != 0u;
@@ -2045,7 +2101,7 @@ namespace RT64 {
             if (pendingCall != 0) {
                 const uint32_t addr = pendingCall;
                 pendingCall = 0;
-                wr32(0x58C, 0);
+                wr32(NABOO_DMEM_PENDING_SUBDL, 0);
                 pushSubDl(state, dl, addr, *dl - 1);
                 return;
             }
@@ -2119,27 +2175,27 @@ namespace RT64 {
             gbi->constants[F3DENUM::G_CULL_BACK]      = NABOO_CULL_BACK_BIT;
             gbi->constants[F3DENUM::G_CULL_BOTH]      = NABOO_CULL_FRONT_BIT | NABOO_CULL_BACK_BIT;
 
-            gbi->map[0x01] = &moveMem;
-            gbi->map[0x02] = &setDListAddr;
-            gbi->map[0x03] = &noOp;
-            gbi->map[0x04] = &noOp;
-            gbi->map[0x05] = &geometryGen;
-            gbi->map[0x06] = &runDl;
-            gbi->map[0x07] = &branchDl;
-            gbi->map[0xB4] = &tri2;
-            gbi->map[0xB5] = &jumpDl;
-            gbi->map[0xB6] = &clearGeometryMode;
-            gbi->map[0xB7] = &setGeometryMode;
-            gbi->map[0xB8] = &endDl;
-            gbi->map[0xB9] = &setOtherModeL;
-            gbi->map[0xBA] = &setOtherModeH;
-            gbi->map[0xBB] = &texture;
-            gbi->map[0xBC] = &moveWord;
-            gbi->map[0xBD] = &noOp;
-            gbi->map[0xBE] = &nabooBE;
-            gbi->map[0xBF] = &tri1;
-            gbi->map[0xE4] = &texRect;
-            gbi->map[0xE5] = &texRectFlip;
+            gbi->map[NABOO_OP_MOVEMEM]           = &moveMem;
+            gbi->map[NABOO_OP_SETDLISTADDR]      = &setDListAddr;
+            gbi->map[NABOO_OP_NOOP_03]           = &noOp;
+            gbi->map[NABOO_OP_NOOP_04]           = &noOp;
+            gbi->map[NABOO_OP_GEOMETRY_GEN]      = &geometryGen;
+            gbi->map[NABOO_OP_RUNDL]             = &runDl;
+            gbi->map[NABOO_OP_BRANCHDL]          = &branchDl;
+            gbi->map[NABOO_OP_TRI2]              = &tri2;
+            gbi->map[NABOO_OP_JUMPDL]            = &jumpDl;
+            gbi->map[NABOO_OP_CLEARGEOMETRYMODE] = &clearGeometryMode;
+            gbi->map[NABOO_OP_SETGEOMETRYMODE]   = &setGeometryMode;
+            gbi->map[NABOO_OP_ENDDL]             = &endDl;
+            gbi->map[NABOO_OP_SETOTHERMODE_L]    = &setOtherModeL;
+            gbi->map[NABOO_OP_SETOTHERMODE_H]    = &setOtherModeH;
+            gbi->map[NABOO_OP_TEXTURE]           = &texture;
+            gbi->map[NABOO_OP_MOVEWORD]          = &moveWord;
+            gbi->map[NABOO_OP_NOOP_BD]           = &noOp;
+            gbi->map[NABOO_OP_DEFERRED_BE]       = &nabooBE;
+            gbi->map[NABOO_OP_TRI1]              = &tri1;
+            gbi->map[NABOO_OP_TEXRECT]           = &texRect;
+            gbi->map[NABOO_OP_TEXRECTFLIP]       = &texRectFlip;
         }
     }
 };
