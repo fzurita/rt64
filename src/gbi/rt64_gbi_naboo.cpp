@@ -1,7 +1,8 @@
 //
 // RT64
 //
-// Factor5 "Naboo" GBI (Indiana Jones and the Infernal Machine, N64).
+// Factor5 "Naboo" GBI (Indiana Jones and the Infernal Machine &
+// Star Wars: Battle for Naboo, N64).
 // IJIM pc_port implementation:
 // - True Factor5 0x108-byte chunk-chain walking (8B [next,prev] header + 32
 //   Gfx pairs, 0xB5 F5INDI_JumpDL, 0x06/0x07/0x58C +8 header skip, 0xB8 clean
@@ -57,21 +58,35 @@ namespace RT64 {
         static constexpr uint32_t NABOO_DMEM_VTX_BUF          = 0x170u;
         static constexpr uint32_t NABOO_DMEM_GEOM_STATE_37E   = 0x37Eu;
         static constexpr uint32_t NABOO_DMEM_COLOR_LUT        = 0x380u;
+        static constexpr uint32_t NABOO_DMEM_WATER_WAVE_LUT   = 0x380u;
         static constexpr uint32_t NABOO_DMEM_SIZE_LUT         = 0x480u;
+        static constexpr uint32_t NABOO_DMEM_WATER_CREST_CTR  = 0x4FFu;
         static constexpr uint32_t NABOO_DMEM_LIGHT_MODE       = 0x58Bu;
         static constexpr uint32_t NABOO_DMEM_PENDING_SUBDL    = 0x58Cu;
+        static constexpr uint32_t NABOO_DMEM_MOVEWORD_590     = 0x590u;
         static constexpr uint32_t NABOO_DMEM_POST_LIGHT_TINT  = 0x5A8u;
         static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_LO    = 0x5B0u;
         static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_HI    = 0x5B4u;
         static constexpr uint32_t NABOO_DMEM_MP_SCALE         = 0x5C8u;
+        static constexpr uint32_t NABOO_DMEM_VTX_CACHE_BASE   = 0x600u;
         static constexpr uint32_t NABOO_DMEM_LIGHT_BUF        = 0xB00u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_COL_UNLIT = 0xB78u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_COL_TEX   = 0xBF0u;
         static constexpr uint32_t NABOO_DMEM_WRAP_BASE        = 0xC00u;
         static constexpr uint32_t NABOO_DMEM_WRAP_SIZE        = 0xC08u;
         static constexpr uint32_t NABOO_DMEM_PARTICLE_STATE   = 0xC10u;
         static constexpr uint32_t NABOO_DMEM_RAND_MASK        = 0xC18u;
         static constexpr uint32_t NABOO_DMEM_RAND_OFF         = 0xC20u;
         static constexpr uint32_t NABOO_DMEM_TEXRECT_CLIP     = 0xC28u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_LUT_BASE = 0xC68u;
         static constexpr uint32_t NABOO_DMEM_COLOR_SCRATCH    = 0xD40u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_STRIDE   = 0xDBAu;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_FADE_OML = 0xE64u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_FADE_C0  = 0xE68u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_FADE_C1  = 0xE6Cu;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_WATER_OML = 0xE74u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_WATER_C0  = 0xE78u;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_WATER_C1  = 0xE7Cu;
         static constexpr uint32_t NABOO_DMEM_STREAM_PTR       = 0xFD4u;
         static constexpr uint32_t NABOO_DMEM_STREAM_NEXT      = 0xFD8u;
         static constexpr uint32_t NABOO_DMEM_STREAM_REM       = 0xFDCu;
@@ -79,12 +94,41 @@ namespace RT64 {
         static constexpr uint32_t NABOO_DMEM_ADDR_MASK        = 0x0FFFu;
         static constexpr uint32_t NABOO_RDRAM_ADDR_MASK       = 0x00FFFFFFu;
         static constexpr uint32_t NABOO_GEOM_USER_MASK        = 0x3FFFFFFFu;
+        static constexpr uint32_t NABOO_VTX_CACHE_STRIDE      = 40u;
+        static constexpr uint32_t NABOO_VTX_CACHE_SLOTS       = 32u;
 
-        /* OtherModeL bit masks used by the sector-Z compare guard. */
+        /* OtherModeH / OtherModeL bit masks. */
+        static constexpr uint32_t NABOO_OMH_CYCLETYPE_MASK    = 0xFFCFFFFFu;
+        static constexpr uint32_t NABOO_OMH_CYCLETYPE_2CYC    = 0x00100000u;
         static constexpr uint32_t NABOO_OML_CVG_X_ALPHA       = 0x0004u;
         static constexpr uint32_t NABOO_OML_Z_CMP             = 0x0010u;
         static constexpr uint32_t NABOO_OML_Z_UPD             = 0x0020u;
         static constexpr uint32_t NABOO_OML_FORCE_BL          = 0x4000u;
+
+        /* BFN heightfield terrain & animated water constants (ov_0f/ov_09/ov_0c/ov_12). */
+        enum NabooTerrainModeSlot : uint8_t {
+            NABOO_TERRAIN_MODE_BASE       = 0u,
+            NABOO_TERRAIN_MODE_FADE_2CYC  = 1u,
+            NABOO_TERRAIN_MODE_WATER_1CYC = 2u
+        };
+        static constexpr int16_t  NABOO_TERRAIN_TILE_UNLIT    = 0x0000;
+        static constexpr int16_t  NABOO_TERRAIN_TILE_TERRAIN  = 0x0078;
+        static constexpr int16_t  NABOO_TERRAIN_TILE_WATER    = static_cast<int16_t>(0x8078u);
+        static_assert(NABOO_TERRAIN_TILE_UNLIT == 0 && NABOO_TERRAIN_TILE_TERRAIN > 0 && NABOO_TERRAIN_TILE_WATER < 0,
+                      "Terrain tileMode sign conventions");
+        static constexpr uint32_t NABOO_TERRAIN_LUT_BYTES     = 0xF0u;
+        static constexpr uint32_t NABOO_TERRAIN_PLANE_STRIDE  = 0x78u;
+        static constexpr uint32_t NABOO_TERRAIN_COL_UNLIT_OFF = 0xF0u;
+        static constexpr uint32_t NABOO_TERRAIN_COL_TEX_OFF   = 0x168u;
+        static constexpr uint32_t NABOO_WATER_WAVE_LUT_BYTES  = 0x200u;
+        static constexpr uint32_t NABOO_WATER_ALPHA_FULL      = 0x2FDu;
+        static constexpr uint32_t NABOO_WATER_BASE_CEIL_MASK  = 0xFF00u;
+        static constexpr uint32_t NABOO_TERRAIN_DRAW_BIT      = 0x0080u;
+        static constexpr uint32_t NABOO_TERRAIN_MAT_BIT       = 0x8000u;
+        static constexpr uint32_t NABOO_TERRAIN_DRAW_MASK     = 0x00FFu;
+        static constexpr uint32_t NABOO_TERRAIN_BOTH_PLANES   = 0x8000u;
+        static constexpr uint32_t NABOO_TERRAIN_COL_MASK      = 0x3Fu;
+        static constexpr uint32_t NABOO_TERRAIN_SPAN_MASK     = 0x1Fu;
 
         /* Particle physics mode flags (0x05:27 params[5] low 16 bits). */
         static constexpr uint32_t NABOO_PARTICLE_NO_WRITEBACK = 0x0004u;
@@ -118,11 +162,12 @@ namespace RT64 {
             NABOO_OP_SETOTHERMODE_H    = 0xBA,
             NABOO_OP_TEXTURE           = 0xBB,
             NABOO_OP_MOVEWORD          = 0xBC,
-            NABOO_OP_NOOP_BD           = 0xBD,
-            NABOO_OP_DEFERRED_BE       = 0xBE,
+            NABOO_OP_ENDDL_ALT         = 0xBD,
+            NABOO_OP_TERRAIN_RESUME    = 0xBE,
             NABOO_OP_TRI1              = 0xBF,
             NABOO_OP_TEXRECT           = 0xE4,
-            NABOO_OP_TEXRECTFLIP       = 0xE5
+            NABOO_OP_TEXRECTFLIP       = 0xE5,
+            NABOO_OP_SETCOMBINE        = 0xFC
         };
 
         static constexpr uint32_t NABOO_CMD_MOVEMEM_VP        = 0x0101300Fu;
@@ -136,14 +181,14 @@ namespace RT64 {
         };
 
         enum NabooGeomGenMode : uint32_t {
-            NABOO_GEN_DEFERRED_09  = 0x09,
-            NABOO_GEN_DEFERRED_0C  = 0x0C,
-            NABOO_GEN_DEFERRED_0F  = 0x0F,
-            NABOO_GEN_SPRITE_QUAD  = 0x15,
-            NABOO_GEN_VERTICES     = 0x18,
-            NABOO_GEN_INDI_TEXRECT = 0x24,
-            NABOO_GEN_PARTICLES    = 0x27,
-            NABOO_GEN_RESET_STATE  = 0x4F
+            NABOO_GEN_TERRAIN_STRIP       = 0x09,
+            NABOO_GEN_WATER_STRIP         = 0x0C,
+            NABOO_GEN_TERRAIN_INIT_OR_LOD = 0x0F,
+            NABOO_GEN_SPRITE_QUAD         = 0x15,
+            NABOO_GEN_VERTICES            = 0x18,
+            NABOO_GEN_INDI_TEXRECT        = 0x24,
+            NABOO_GEN_PARTICLES           = 0x27,
+            NABOO_GEN_TERRAIN_END         = 0x4F
         };
 
         static uint8_t dmem[NABOO_DMEM_SIZE] = {};
@@ -506,10 +551,63 @@ namespace RT64 {
             return enterChunk(state, targetAddr, dl, true);
         }
 
+        // ---- Factor5 BFN Heightfield Terrain & Water HLE (0x05 modes 0x09/0x0C/0x0F/0x4F + 0xBE) ----
+        // Mirrors gspF5Indi_Naboo overlays ov_0f (0x1cf0), ov_09 (terrain strip),
+        // ov_0c (water strip), and ov_12 (0x1aa0 tri emitter + 0x1b08 0xBE resume).
+        struct NabooTerrainState {
+            bool active = false;
+            bool isWater = false;
+            uint16_t triLut[120] = {}; // 6 rows x 20 LE u16 (DMEM 0xC68..0xD57)
+
+            // Frame uniforms (0x05 mode 0x0F init)
+            double camFracX = 0.0;
+            double camFracY = 0.0;
+            double rampStart[4] = {};  // 16.16 distSq start
+            double rampSlope[4] = {};  // 16.16 signed slope
+            double rampMax[4] = { 32767.0, 32767.0, 32767.0, 32767.0 };
+            double horizonSlope = 0.0; // fix_inv2 / 65536.0
+            uint8_t fogCol0[3] = {};
+            uint8_t fogCol1[3] = {};
+            uint32_t waterWaveLutPhys = 0;
+            uint8_t waterScrollU = 0;
+            uint8_t waterScrollV = 0;
+            uint16_t waterBaseH = 0;     // v8[0]: (base_h + 128) * 256
+            uint16_t waterBaseHCeil = 0; // v8[4]: (v8[0] + 255) & 0xFF00
+            double waterAmp0 = 0.0;      // amp0 * 2.0
+            double waterAmp1 = 0.0;      // amp1 * 2.0
+
+            // Per-LOD uniforms (0x05 mode 0x0F per-LOD + MOVEWORD 0xDBA)
+            int32_t step = 1;
+            int16_t rowStride = 0;       // DMEM 0xDBC
+            uint16_t morphScale = 0;     // v8[3]/v8[7]: 0xB000 / 0xD000
+
+            // Active strip state (persists across 0x05:09/0C -> DL material -> 0xBE coroutine)
+            bool stripInProgress = false;
+            uint16_t stripLutRowOff = 0; // offset in u16 units (slot_idx * 20)
+            int8_t stripCurXOff = 0;     // DMEM 0xDA1 (start_x*2, advances by x_dir*2)
+            int8_t stripXDir2 = 0;       // DMEM 0xDA5 (x_dir*2)
+            uint16_t stripMask0 = 0;     // DMEM 0xDAC: (matmask0<<8) | drawmask0
+            uint16_t stripMask1 = 0;     // DMEM 0xDAE: (matmask1<<8) | drawmask1
+            int32_t stripRowIdx = 0;     // 0 = row 0 (0xFFF0), 1 = row 1 (0x0000)
+            int16_t tileMode = 0;        // DMEM 0xDB8: 0x0000, 0x0078, or (int16_t)0x8078
+
+            // Per-vertex S10.5 UVs in the 30-slot ring (written by 0xBE at vtx+20)
+            uint32_t vertST[32] = {};
+
+            // Base material RDP mode (slot 0) and currently applied override slot (0/1/2)
+            uint32_t baseCombine0 = 0;
+            uint32_t baseCombine1 = 0;
+            uint32_t baseOtherModeH = 0;
+            uint32_t baseOtherModeL = 0;
+            uint8_t activeModeSlot = 0;  // 0=base, 1=0xE60 fade, 2=0xE70 water alt
+        };
+        static NabooTerrainState terrain = {};
+
         void beginTask(State *state, uint32_t startPhys, DisplayList **dl) {
             // IJ ucode 0x1d60..0x1dbc task-init state.
             f5dlDepth = 0;
             pendingCall = 0;
+            terrain = NabooTerrainState{};
             curBaseMvpValid = false;
             curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
             curSplitActive = false;
@@ -555,7 +653,7 @@ namespace RT64 {
         }
 
         bool checkChunkBoundary(State *state, DisplayList **dl) {
-            if (*dl != nullptr && *dl == f5dlStack[f5dlDepth].chunkEnd) {
+            if (*dl != nullptr && *dl >= f5dlStack[f5dlDepth].chunkEnd) {
                 const uint32_t next = f5dlStack[f5dlDepth].nextChunk;
                 enterChunk(state, next, dl, false);
                 return true;
@@ -1872,21 +1970,545 @@ namespace RT64 {
             }
         }
 
+        static inline int32_t unpackTerrainFixed16_16(uint32_t w) {
+            const uint32_t lo = (w >> 16) & 0xFFFFu;
+            const int32_t hi = static_cast<int16_t>(w & 0xFFFFu);
+            return (hi << 16) | static_cast<int32_t>(lo);
+        }
+
+        static inline void terrainRestoreBaseMode(State *state) {
+            if (terrain.activeModeSlot != NABOO_TERRAIN_MODE_BASE) {
+                state->rdp->setOtherMode(terrain.baseOtherModeH, terrain.baseOtherModeL);
+                const uint64_t comb = (static_cast<uint64_t>(terrain.baseCombine1) << 32) |
+                                      static_cast<uint64_t>(terrain.baseCombine0);
+                state->rdp->setCombine(comb);
+                terrain.activeModeSlot = NABOO_TERRAIN_MODE_BASE;
+            }
+        }
+
+        static inline void terrainApplyModeSlot(State *state, uint8_t slot) {
+            if (terrain.activeModeSlot == slot) return;
+            if (terrain.activeModeSlot == NABOO_TERRAIN_MODE_BASE) {
+                terrain.baseOtherModeH = state->rdp->otherMode.H;
+                terrain.baseOtherModeL = state->rdp->otherMode.L;
+            }
+            if (slot == NABOO_TERRAIN_MODE_BASE) {
+                terrainRestoreBaseMode(state);
+                return;
+            }
+            if (slot == NABOO_TERRAIN_MODE_FADE_2CYC) {
+                // ov_12:1c68-1c70: 2-cycle fade-to-shade mode from MOVEWORD 0xE64/0xE68/0xE6C.
+                const uint32_t omH = (terrain.baseOtherModeH & NABOO_OMH_CYCLETYPE_MASK) | NABOO_OMH_CYCLETYPE_2CYC;
+                const uint32_t omL = rd32(NABOO_DMEM_TERRAIN_FADE_OML);
+                const uint32_t c0  = rd32(NABOO_DMEM_TERRAIN_FADE_C0);
+                const uint32_t c1  = rd32(NABOO_DMEM_TERRAIN_FADE_C1);
+                state->rdp->setOtherMode(omH, omL);
+                state->rdp->setCombine((static_cast<uint64_t>(c1) << 32) | uint64_t(c0));
+            } else {
+                // ov_12:1c58-1c64: 1-cycle water mode from MOVEWORD 0xE74/0xE78/0xE7C.
+                const uint32_t omH = (terrain.baseOtherModeH & NABOO_OMH_CYCLETYPE_MASK);
+                const uint32_t omL = rd32(NABOO_DMEM_TERRAIN_WATER_OML);
+                const uint32_t c0  = rd32(NABOO_DMEM_TERRAIN_WATER_C0);
+                const uint32_t c1  = rd32(NABOO_DMEM_TERRAIN_WATER_C1);
+                state->rdp->setOtherMode(omH, omL);
+                state->rdp->setCombine((static_cast<uint64_t>(c1) << 32) | uint64_t(c0));
+            }
+            terrain.activeModeSlot = slot;
+        }
+
+        static inline uint8_t clampU8(double v) {
+            if (v <= 0.0) return 0;
+            if (v >= 255.0) return 255;
+            return static_cast<uint8_t>(v + 0.5);
+        }
+
+        static void terrainInitUniforms(State *state, const uint32_t *params) {
+            // ov_0f:1d08-1ebc (8 pairs = 16 u32 words)
+            terrain.active = true;
+            terrain.stripInProgress = false;
+            terrain.tileMode = NABOO_TERRAIN_TILE_UNLIT;
+            terrain.activeModeSlot = NABOO_TERRAIN_MODE_BASE;
+            wr8(NABOO_DMEM_GEOM_STATE_37E, 0xFFu);
+
+            terrain.waterScrollU = static_cast<uint8_t>((params[0] >> 16) & 0xFFu);
+            terrain.waterBaseH = static_cast<uint16_t>(params[0] & 0xFFFFu);
+            terrain.waterBaseHCeil = static_cast<uint16_t>((terrain.waterBaseH + 255u) & NABOO_WATER_BASE_CEIL_MASK);
+
+            const uint32_t lutPhys = (params[1] >> 8) & NABOO_RDRAM_ADDR_MASK;
+            if (lutPhys + NABOO_TERRAIN_LUT_BYTES <= RDRAMSize) {
+                memcpy(terrain.triLut, state->fromRDRAM(lutPhys), NABOO_TERRAIN_LUT_BYTES);
+            }
+
+            // Camera fractional grid offset in [0, 1) (unsigned 0..65535 -> 0.0..1.0)
+            terrain.camFracX = double(params[2] >> 16) / 65536.0;
+            terrain.camFracY = double(params[2] & 0xFFFFu) / 65536.0;
+            terrain.waterWaveLutPhys = params[3] & NABOO_RDRAM_ADDR_MASK;
+
+            // Ramp 0 (detail/plane0-to-plane1 fade), Ramp 2 (fog0), Ramp 3 (fog1)
+            terrain.rampStart[0] = double(unpackTerrainFixed16_16(params[4])) / 65536.0;
+            terrain.rampSlope[0] = double(unpackTerrainFixed16_16(params[5])) / 65536.0;
+            terrain.rampStart[2] = double(unpackTerrainFixed16_16(params[6])) / 65536.0;
+            terrain.rampSlope[2] = double(unpackTerrainFixed16_16(params[7])) / 65536.0;
+            terrain.rampStart[3] = double(unpackTerrainFixed16_16(params[8])) / 65536.0;
+            terrain.rampSlope[3] = double(unpackTerrainFixed16_16(params[9])) / 65536.0;
+
+            terrain.fogCol0[0] = static_cast<uint8_t>((params[10] >> 24) & 0xFFu);
+            terrain.fogCol0[1] = static_cast<uint8_t>((params[10] >> 16) & 0xFFu);
+            terrain.fogCol0[2] = static_cast<uint8_t>((params[10] >> 8)  & 0xFFu);
+            terrain.waterScrollV = static_cast<uint8_t>(params[10] & 0xFFu);
+
+            terrain.fogCol1[0] = static_cast<uint8_t>((params[11] >> 24) & 0xFFu);
+            terrain.fogCol1[1] = static_cast<uint8_t>((params[11] >> 16) & 0xFFu);
+            terrain.fogCol1[2] = static_cast<uint8_t>((params[11] >> 8)  & 0xFFu);
+            const int32_t amp0Hi = static_cast<int8_t>(params[11] & 0xFFu);
+            const uint32_t amp0Lo = (params[13] >> 16) & 0xFFFFu;
+            terrain.waterAmp0 = double((amp0Hi << 16) | static_cast<int32_t>(amp0Lo)) / 65536.0;
+
+            terrain.rampMax[0] = 32767.0;
+            terrain.rampMax[1] = 32767.0;
+            terrain.rampMax[2] = double(static_cast<int16_t>((params[12] >> 16) & 0xFFFFu));
+            terrain.rampMax[3] = double(static_cast<int16_t>( params[12]        & 0xFFFFu));
+
+            terrain.waterAmp1 = double(unpackTerrainFixed16_16(params[14])) / 65536.0;
+            terrain.horizonSlope = double(unpackTerrainFixed16_16(params[15])) / 65536.0;
+        }
+
+        static void terrainSetLodParams(State *state, const uint32_t *params) {
+            // ov_0f:1ec0-1f3c (2 pairs = 4 u32 words)
+            terrainRestoreBaseMode(state);
+            terrain.tileMode = NABOO_TERRAIN_TILE_UNLIT;
+            terrain.stripInProgress = false;
+            terrain.rowStride = static_cast<int16_t>(params[0] & 0xFFFFu);
+            terrain.step = static_cast<int8_t>((params[0] >> 16) & 0xFFu);
+            terrain.morphScale = static_cast<uint16_t>((params[1] >> 8) & 0xFFFFu);
+            terrain.rampStart[1] = double(unpackTerrainFixed16_16(params[2])) / 65536.0;
+            terrain.rampSlope[1] = double(unpackTerrainFixed16_16(params[3])) / 65536.0;
+        }
+
+        static void terrainEmitSingleTri(State *state, uint32_t triOffU16) {
+            // ov_12:1b10-1c20
+            const uint32_t lutBase = terrain.stripLutRowOff + (terrain.stripRowIdx != 0 ? 8u : 0u) + triOffU16;
+            if (lutBase + 4u > 120u) return;
+
+            const int32_t xOff = int32_t(terrain.stripCurXOff);
+            const int32_t i0 = (int32_t(terrain.triLut[lutBase + 1]) + xOff) >> 1;
+            const int32_t i1 = (int32_t(terrain.triLut[lutBase + 2]) + xOff) >> 1;
+            const int32_t i2 = (int32_t(terrain.triLut[lutBase + 3]) + xOff) >> 1;
+            if (i0 < 0 || i0 >= 32 || i1 < 0 || i1 >= 32 || i2 < 0 || i2 >= 32) return;
+            if (!nabooVerts[i0].valid || !nabooVerts[i1].valid || !nabooVerts[i2].valid) return;
+
+            const int32_t vIdx[3] = { i0, i1, i2 };
+            const int16_t gp = terrain.tileMode;
+            const uint32_t colBase = (gp == NABOO_TERRAIN_TILE_UNLIT) ? NABOO_DMEM_TERRAIN_COL_UNLIT : NABOO_DMEM_TERRAIN_COL_TEX;
+
+            uint8_t rgba[3][4];
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t cAddr = (colBase + uint32_t(vIdx[k]) * 4u) & NABOO_DMEM_ADDR_MASK;
+                rgba[k][0] = dmem[cAddr + 0];
+                rgba[k][1] = dmem[cAddr + 1];
+                rgba[k][2] = dmem[cAddr + 2];
+                rgba[k][3] = dmem[cAddr + 3];
+            }
+
+            uint8_t modeSlot = NABOO_TERRAIN_MODE_BASE;
+            if (gp == NABOO_TERRAIN_TILE_UNLIT) {
+                modeSlot = NABOO_TERRAIN_MODE_BASE;
+            } else {
+                const uint32_t aSum = uint32_t(rgba[0][3]) + uint32_t(rgba[1][3]) + uint32_t(rgba[2][3]);
+                if (aSum == 0) {
+                    modeSlot = NABOO_TERRAIN_MODE_BASE;
+                } else if (gp < 0) {
+                    // Water textured mode (NABOO_TERRAIN_TILE_WATER = 0x8078): ov_12:1bcc-1c20
+                    if (aSum != NABOO_WATER_ALPHA_FULL) {
+                        modeSlot = NABOO_TERRAIN_MODE_BASE;
+                    } else {
+                        const uint8_t a0 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[0]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
+                        const uint8_t a1 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[1]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
+                        const uint8_t a2 = dmem[(NABOO_DMEM_TERRAIN_COL_UNLIT + uint32_t(vIdx[2]) * 4u + 3u) & NABOO_DMEM_ADDR_MASK];
+                        if (uint32_t(a0) + uint32_t(a1) + uint32_t(a2) == 0) {
+                            modeSlot = NABOO_TERRAIN_MODE_WATER_1CYC; // 0xE70 water env-alpha combiner
+                        } else {
+                            rgba[0][3] = a0;
+                            rgba[1][3] = a1;
+                            rgba[2][3] = a2;
+                            modeSlot = NABOO_TERRAIN_MODE_FADE_2CYC; // 0xE60 fade combiner
+                        }
+                    }
+                } else {
+                    // Terrain textured mode (NABOO_TERRAIN_TILE_TERRAIN = 0x0078) with fade alpha > 0: ov_12:1bd0
+                    modeSlot = NABOO_TERRAIN_MODE_FADE_2CYC; // 0xE60 fade-to-shade combiner
+                }
+            }
+
+            terrainApplyModeSlot(state, modeSlot);
+            if (state->rdp->otherMode.cycleType() == G_CYC_COPY) return;
+
+            const bool useTex = (gp != NABOO_TERRAIN_TILE_UNLIT);
+            const bool persp = state->rdp->otherMode.textPersp() != 0;
+            const float stScale = persp ? (1.0f / 32.0f) : (1.0f / 16.0f);
+
+            const uint16_t fogIdx = ensureFogIndex(state);
+            const int workloadCursor = state->ext.workloadQueue->writeCursor;
+            Workload &workload = state->ext.workloadQueue->workloads[workloadCursor];
+            DrawData &dd = workload.drawData;
+
+            uint32_t gIdx[3] = {};
+            for (int k = 0; k < 3; ++k) {
+                float s = 0.0f, t = 0.0f;
+                if (useTex) {
+                    const uint32_t st = terrain.vertST[vIdx[k]];
+                    s = float(static_cast<int16_t>((st >> 16) & 0xFFFFu)) * stScale;
+                    t = float(static_cast<int16_t>( st        & 0xFFFFu)) * stScale;
+                }
+                gIdx[k] = emitDrawDataVertex(
+                    dd, nabooVerts[vIdx[k]],
+                    rgba[k][0], rgba[k][1], rgba[k][2], rgba[k][3],
+                    s, t, fogIdx);
+            }
+            state->rsp->drawIndexedTri(gIdx[0], gIdx[1], gIdx[2], true);
+        }
+
+        static void terrainContinueStrip(State *state, bool resumeAtDraw) {
+            // ov_12:1aa0-1b04 strip loop; yields to DL interpreter when matmask bit 7 is set.
+            while (terrain.stripInProgress) {
+                if (resumeAtDraw) {
+                    terrainEmitSingleTri(state, 0);
+                    terrainEmitSingleTri(state, 4);
+                    resumeAtDraw = false;
+                    if (terrain.stripRowIdx == 0) {
+                        terrain.stripRowIdx = 1;
+                    } else {
+                        terrain.stripCurXOff = static_cast<int8_t>(terrain.stripCurXOff + terrain.stripXDir2);
+                        if (((terrain.stripMask0 | terrain.stripMask1) & NABOO_TERRAIN_DRAW_MASK) == 0) {
+                            terrain.stripInProgress = false;
+                            terrainRestoreBaseMode(state);
+                            return;
+                        }
+                        terrain.stripRowIdx = 0;
+                    }
+                    continue;
+                }
+
+                uint16_t &maskWord = (terrain.stripRowIdx == 0) ? terrain.stripMask0 : terrain.stripMask1;
+                const uint16_t v1 = maskWord;
+                maskWord = static_cast<uint16_t>(v1 << 1);
+                if ((v1 & NABOO_TERRAIN_DRAW_BIT) != 0) {
+                    if ((v1 & NABOO_TERRAIN_MAT_BIT) != 0) {
+                        // Pause strip so inline DL material commands + 0xBE execute!
+                        terrainRestoreBaseMode(state);
+                        return;
+                    }
+                    terrainEmitSingleTri(state, 0);
+                    terrainEmitSingleTri(state, 4);
+                }
+
+                if (terrain.stripRowIdx == 0) {
+                    terrain.stripRowIdx = 1;
+                } else {
+                    terrain.stripCurXOff = static_cast<int8_t>(terrain.stripCurXOff + terrain.stripXDir2);
+                    if (((terrain.stripMask0 | terrain.stripMask1) & NABOO_TERRAIN_DRAW_MASK) == 0) {
+                        terrain.stripInProgress = false;
+                        terrainRestoreBaseMode(state);
+                        return;
+                    }
+                    terrain.stripRowIdx = 0;
+                }
+            }
+        }
+
+        static void terrainProcessStrip(State *state, const uint32_t *params, bool isWater) {
+            // ov_09 (terrain strip) & ov_0c (water strip): 3 pairs = 6 u32 words.
+            terrain.isWater = isWater;
+            const uint32_t w0 = params[0];
+            const uint32_t w1 = params[1];
+            const uint32_t w2 = params[2];
+            const uint32_t w3 = params[3];
+            const uint32_t w4 = params[4];
+            const uint32_t w5 = params[5];
+
+            const uint32_t lutByteOff = ((w0 & 0xFFFFu) & NABOO_DMEM_ADDR_MASK) - NABOO_DMEM_TERRAIN_LUT_BASE;
+            const uint32_t lutRowU16 = lutByteOff >> 1;
+            if (lutRowU16 + 20u > 120u) return;
+
+            const bool dmaBothPlanes = (w0 & NABOO_TERRAIN_BOTH_PLANES) != 0;
+            const uint32_t t0 = terrain.triLut[lutRowU16 + 0] & NABOO_DMEM_ADDR_MASK;
+            const uint32_t t1 = terrain.triLut[lutRowU16 + 4] & NABOO_DMEM_ADDR_MASK;
+            const int32_t rowStride = int32_t(terrain.rowStride);
+
+            // Water wave LUT DMA (0x200 bytes -> DMEM 0x380..0x57F)
+            if (isWater && terrain.waterWaveLutPhys != 0 && terrain.waterWaveLutPhys + NABOO_WATER_WAVE_LUT_BYTES <= RDRAMSize) {
+                memcpy(dmem + NABOO_DMEM_WATER_WAVE_LUT, state->fromRDRAM(terrain.waterWaveLutPhys), NABOO_WATER_WAVE_LUT_BYTES);
+            }
+
+            // DMA plane 0 (40 B per row -> t0, t1) and plane 1 (+0x78 -> t0+0x78, t1+0x78)
+            const uint32_t ptr0 = w4 & NABOO_RDRAM_ADDR_MASK;
+            const uint32_t ptr1 = w5 & NABOO_RDRAM_ADDR_MASK;
+            dmaDirect(state, t0, 40u, ptr0);
+            dmaDirect(state, t1, 40u, static_cast<uint32_t>(int32_t(ptr0) + rowStride) & NABOO_RDRAM_ADDR_MASK);
+            if (dmaBothPlanes) {
+                dmaDirect(state, t0 + NABOO_TERRAIN_PLANE_STRIDE, 40u, ptr1);
+                dmaDirect(state, t1 + NABOO_TERRAIN_PLANE_STRIDE, 40u, static_cast<uint32_t>(int32_t(ptr1) + rowStride) & NABOO_RDRAM_ADDR_MASK);
+            }
+
+            const uint32_t t4 = terrain.triLut[lutRowU16 + 16] & NABOO_DMEM_ADDR_MASK;
+            const uint32_t t5 = terrain.triLut[lutRowU16 + 17] & NABOO_DMEM_ADDR_MASK;
+            const uint32_t t6 = terrain.triLut[lutRowU16 + 18] & NABOO_DMEM_ADDR_MASK;
+            const uint32_t t7 = terrain.triLut[lutRowU16 + 19] & NABOO_DMEM_ADDR_MASK;
+
+            const int32_t tileXRel = static_cast<int8_t>((w1 >> 24) & 0xFFu);
+            const int32_t tileYRel = static_cast<int8_t>((w1 >> 8)  & 0xFFu);
+            const int32_t step = terrain.step;
+            const uint32_t colMin = (w4 >> 26) & NABOO_TERRAIN_COL_MASK;
+            const uint32_t colMax = (w5 >> 26) & NABOO_TERRAIN_COL_MASK;
+
+            int16_t rowAPos[10][3] = {};
+            int16_t rowBPos[10][3] = {};
+
+            for (uint32_t col = colMin; col <= colMax && col < 10u; ++col) {
+                const int32_t gx = tileXRel + int32_t(col - colMin) * step;
+                const int32_t gzA = tileYRel + step;
+                const int32_t gzB = tileYRel;
+
+                const double dx = double(gx) - terrain.camFracX;
+                const double dzA = double(gzA) - terrain.camFracY;
+                const double dzB = double(gzB) - terrain.camFracY;
+                const double distSq[2] = { dx * dx + dzA * dzA, dx * dx + dzB * dzB };
+
+                double rampT[2][4];
+                double horizT2[2];
+                for (int r = 0; r < 2; ++r) {
+                    for (int k = 0; k < 4; ++k) {
+                        double v = (terrain.rampStart[k] - distSq[r]) * terrain.rampSlope[k];
+                        if (v < 0.0) v = 0.0;
+                        if (v > terrain.rampMax[k]) v = terrain.rampMax[k];
+                        rampT[r][k] = v / 32767.0;
+                    }
+                    double h = distSq[r] * terrain.horizonSlope / 32767.0;
+                    if (h < 0.0) h = 0.0;
+                    if (h > 1.0) h = 1.0;
+                    horizT2[r] = h * h;
+                }
+
+                const uint32_t s6 = col * 4u;
+                const uint32_t odd4 = s6 & 4u;
+                const uint32_t colPlus = s6 + odd4;
+                const uint32_t colMinus = s6 - odd4;
+
+                if (!isWater) {
+                    // ov_09: two passes (plane 0 = unlit/palette-baked, plane 1 = lighting-only)
+                    double pRGB[2][2][3]; // [plane][row][rgb]
+                    double pY[2][2];      // [plane][row]
+                    for (int pl = 0; pl < 2; ++pl) {
+                        const uint32_t pOff = pl ? NABOO_TERRAIN_PLANE_STRIDE : 0u;
+                        const uint32_t rowAddr[2] = {
+                            (t0 + pOff + s6) & NABOO_DMEM_ADDR_MASK,
+                            (t1 + pOff + s6) & NABOO_DMEM_ADDR_MASK
+                        };
+                        const uint32_t nb0Addr[2] = {
+                            (t4 + pOff + colPlus)  & NABOO_DMEM_ADDR_MASK,
+                            (t6 + pOff + colPlus)  & NABOO_DMEM_ADDR_MASK
+                        };
+                        const uint32_t nb1Addr[2] = {
+                            (t5 + pOff + colMinus) & NABOO_DMEM_ADDR_MASK,
+                            (t7 + pOff + colMinus) & NABOO_DMEM_ADDR_MASK
+                        };
+
+                        for (int r = 0; r < 2; ++r) {
+                            const double t1_m = rampT[r][1];
+                            const double t2_f = rampT[r][2];
+                            const double t3_f = rampT[r][3];
+                            const double th2  = horizT2[r];
+                            double ch[4];
+                            for (int c = 0; c < 4; ++c) {
+                                const double fine = double(dmem[(rowAddr[r] + c) & NABOO_DMEM_ADDR_MASK]);
+                                const double avg  = 0.5 * (double(dmem[(nb0Addr[r] + c) & NABOO_DMEM_ADDR_MASK]) +
+                                                           double(dmem[(nb1Addr[r] + c) & NABOO_DMEM_ADDR_MASK]));
+                                ch[c] = fine * (1.0 - t1_m) + avg * t1_m; // 0..255
+                            }
+                            // Dual-band fog blend (ov_09:1e8c-1e98):
+                            // acc = ch*(0.5 - t2/2) + col0*(t2/2) + ch*(0.5 - t3/2) + col1*(t3/2)
+                            const double wBase = 1.0 - 0.5 * t2_f - 0.5 * t3_f;
+                            for (int c = 0; c < 3; ++c) {
+                                pRGB[pl][r][c] = ch[c] * wBase
+                                               + double(terrain.fogCol0[c]) * (0.5 * t2_f)
+                                               + double(terrain.fogCol1[c]) * (0.5 * t3_f);
+                            }
+                            // Horizon curve height blend (ov_09:1e9c-1ea0, exact vmudl+vmadl u16 math)
+                            const uint32_t h128 = static_cast<uint32_t>(std::clamp(ch[3] * 128.0, 0.0, 32767.0));
+                            const uint32_t v25 = static_cast<uint32_t>(th2 * 32767.0);
+                            const uint32_t v24 = 32767u - v25;
+                            const uint32_t yU16 = ((h128 * v24) >> 16) + ((uint32_t(terrain.morphScale) * v25) >> 16);
+                            pY[pl][r] = double(static_cast<int16_t>(yU16));
+                        }
+                    }
+
+                    for (int r = 0; r < 2; ++r) {
+                        const double t0_f = rampT[r][0];
+                        const uint8_t alpha = clampU8(t0_f * t0_f * 255.0);
+                        const double yFin = pY[1][r] * (1.0 - t0_f) + pY[0][r] * t0_f;
+                        const int16_t xS16 = static_cast<int16_t>(gx << 8);
+                        const int16_t yS16 = static_cast<int16_t>(yFin);
+                        const int16_t zS16 = static_cast<int16_t>((r == 0 ? gzA : gzB) << 8);
+                        if (r == 0) {
+                            rowAPos[col][0] = xS16; rowAPos[col][1] = yS16; rowAPos[col][2] = zS16;
+                        } else {
+                            rowBPos[col][0] = xS16; rowBPos[col][1] = yS16; rowBPos[col][2] = zS16;
+                        }
+
+                        const uint32_t baseCell = ((r == 0 ? t0 : t1) + s6) & NABOO_DMEM_ADDR_MASK;
+                        const uint32_t dstUnlit = (baseCell + NABOO_TERRAIN_COL_UNLIT_OFF) & NABOO_DMEM_ADDR_MASK; // DMEM 0xB78..
+                        const uint32_t dstTex   = (baseCell + NABOO_TERRAIN_COL_TEX_OFF) & NABOO_DMEM_ADDR_MASK;   // DMEM 0xBF0..
+                        for (int c = 0; c < 3; ++c) {
+                            dmem[(dstUnlit + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[0][r][c]);
+                            dmem[(dstTex   + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f);
+                        }
+                        dmem[(dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK] = alpha;
+                        dmem[(dstTex   + 3u) & NABOO_DMEM_ADDR_MASK] = alpha;
+                    }
+                } else {
+                    // ov_0c: animated two-layer sine-wave water
+                    double pRGB[2][2][3];
+                    double waveSum[2] = { 0.0, 0.0 };
+                    double crestVal[2] = { 0.0, 0.0 };
+
+                    for (int pl = 0; pl < 2; ++pl) {
+                        const uint32_t pOff = pl ? NABOO_TERRAIN_PLANE_STRIDE : 0u;
+                        const uint8_t scroll = pl ? terrain.waterScrollV : terrain.waterScrollU;
+                        const double amp = pl ? terrain.waterAmp1 : terrain.waterAmp0;
+                        const uint32_t rowAddr[2] = {
+                            (t0 + pOff + s6) & NABOO_DMEM_ADDR_MASK,
+                            (t1 + pOff + s6) & NABOO_DMEM_ADDR_MASK
+                        };
+                        for (int r = 0; r < 2; ++r) {
+                            const uint8_t phase = dmem[(rowAddr[r] + 3u) & NABOO_DMEM_ADDR_MASK];
+                            const int8_t sinS8 = static_cast<int8_t>(dmem[NABOO_DMEM_WATER_WAVE_LUT + ((uint32_t(phase) + uint32_t(scroll)) & 0xFFu)]);
+                            waveSum[r] += double(sinS8) * amp;
+
+                            double colRGB[3] = {
+                                double(dmem[(rowAddr[r] + 0u) & NABOO_DMEM_ADDR_MASK]),
+                                double(dmem[(rowAddr[r] + 1u) & NABOO_DMEM_ADDR_MASK]),
+                                double(dmem[(rowAddr[r] + 2u) & NABOO_DMEM_ADDR_MASK])
+                            };
+                            if (pl == 1) {
+                                // Wave crest highlight & alpha lookup: DMEM[0x4FF + sinS8]
+                                const uint32_t crestAddr = static_cast<uint32_t>(int32_t(NABOO_DMEM_WATER_CREST_CTR) + int32_t(sinS8)) & NABOO_DMEM_ADDR_MASK;
+                                const double crest = double(dmem[crestAddr]) / 255.0;
+                                crestVal[r] = crest;
+                                for (int c = 0; c < 3; ++c) {
+                                    colRGB[c] = colRGB[c] * (1.0 - crest) + 255.0 * crest;
+                                }
+                            }
+                            const double t2_f = rampT[r][2];
+                            const double t3_f = rampT[r][3];
+                            const double wBase = 1.0 - 0.5 * t2_f - 0.5 * t3_f;
+                            for (int c = 0; c < 3; ++c) {
+                                pRGB[pl][r][c] = colRGB[c] * wBase
+                                               + double(terrain.fogCol0[c]) * (0.5 * t2_f)
+                                               + double(terrain.fogCol1[c]) * (0.5 * t3_f);
+                            }
+                        }
+                    }
+
+                    for (int r = 0; r < 2; ++r) {
+                        const double t0_f = rampT[r][0];
+                        const double t1_w = rampT[r][1];
+                        const double th2  = horizT2[r];
+                        const double rawH = std::clamp(double(terrain.waterBaseH) + waveSum[r], 0.0, 65535.0);
+                        const double midH = rawH * (1.0 - t0_f) + double(terrain.waterBaseHCeil) * t0_f; // 0..65535
+                        const uint32_t h128 = static_cast<uint32_t>(std::clamp(midH * 0.5, 0.0, 32767.0));
+                        const uint32_t v25 = static_cast<uint32_t>(th2 * 32767.0);
+                        const uint32_t v24 = 32767u - v25;
+                        const uint32_t yU16 = ((h128 * v24) >> 16) + ((uint32_t(terrain.morphScale) * v25) >> 16);
+
+                        const int16_t xS16 = static_cast<int16_t>(gx << 8);
+                        const int16_t yS16 = static_cast<int16_t>(yU16);
+                        const int16_t zS16 = static_cast<int16_t>((r == 0 ? gzA : gzB) << 8);
+                        if (r == 0) {
+                            rowAPos[col][0] = xS16; rowAPos[col][1] = yS16; rowAPos[col][2] = zS16;
+                        } else {
+                            rowBPos[col][0] = xS16; rowBPos[col][1] = yS16; rowBPos[col][2] = zS16;
+                        }
+
+                        const uint8_t alphaFade = clampU8(t0_f * t0_f * 255.0);
+                        const uint8_t alphaCrest = clampU8((crestVal[r] * (1.0 - t1_w) + t1_w) * 255.0);
+                        const uint32_t baseCell = ((r == 0 ? t0 : t1) + s6) & NABOO_DMEM_ADDR_MASK;
+                        const uint32_t dstUnlit = (baseCell + NABOO_TERRAIN_COL_UNLIT_OFF) & NABOO_DMEM_ADDR_MASK;
+                        const uint32_t dstTex   = (baseCell + NABOO_TERRAIN_COL_TEX_OFF) & NABOO_DMEM_ADDR_MASK;
+                        for (int c = 0; c < 3; ++c) {
+                            dmem[(dstUnlit + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[0][r][c]);
+                            dmem[(dstTex   + c) & NABOO_DMEM_ADDR_MASK] = clampU8(pRGB[1][r][c] * (1.0 - t0_f) + pRGB[0][r][c] * t0_f);
+                        }
+                        dmem[(dstUnlit + 3u) & NABOO_DMEM_ADDR_MASK] = alphaFade;
+                        dmem[(dstTex   + 3u) & NABOO_DMEM_ADDR_MASK] = alphaCrest;
+                    }
+                }
+            }
+
+            // Transform requested vertex spans (b0,b1) for Row A and (b2,b3) for Row B into nabooVerts[0..29].
+            ensureTransformAndProjection(state);
+            mergeActiveScissor(state, state->rsp->projectionIndex);
+
+            const uint32_t b0 = (w2 >> 24) & 0xFFu;
+            const uint32_t b1 = (w2 >> 16) & NABOO_TERRAIN_SPAN_MASK;
+            const uint32_t b2 = (w2 >> 8)  & 0xFFu;
+            const uint32_t b3 =  w2        & NABOO_TERRAIN_SPAN_MASK;
+            const uint32_t slotBaseA = (terrain.triLut[lutRowU16 + 8]  >= NABOO_DMEM_VTX_CACHE_BASE)
+                ? ((terrain.triLut[lutRowU16 + 8]  - NABOO_DMEM_VTX_CACHE_BASE) / NABOO_VTX_CACHE_STRIDE) : 0u;
+            const uint32_t slotBaseB = (terrain.triLut[lutRowU16 + 12] >= NABOO_DMEM_VTX_CACHE_BASE)
+                ? ((terrain.triLut[lutRowU16 + 12] - NABOO_DMEM_VTX_CACHE_BASE) / NABOO_VTX_CACHE_STRIDE) : 0u;
+
+            for (uint32_t i = 0; i < b1; ++i) {
+                const uint32_t col = b0 + i;
+                const uint32_t dst = slotBaseA + col;
+                if (col < 10u && dst < NABOO_VTX_CACHE_SLOTS) {
+                    storeNabooVertex(state, dst, float(rowAPos[col][0]), float(rowAPos[col][1]), float(rowAPos[col][2]));
+                }
+            }
+            for (uint32_t i = 0; i < b3; ++i) {
+                const uint32_t col = b2 + i;
+                const uint32_t dst = slotBaseB + col;
+                if (col < 10u && dst < NABOO_VTX_CACHE_SLOTS) {
+                    storeNabooVertex(state, dst, float(rowBPos[col][0]), float(rowBPos[col][1]), float(rowBPos[col][2]));
+                }
+            }
+
+            // Start ov_12 strip draw loop (may pause midway for inline material + 0xBE commands).
+            terrain.stripLutRowOff = static_cast<uint16_t>(lutRowU16);
+            terrain.stripCurXOff = static_cast<int8_t>((w0 >> 16) & 0xFFu);
+            terrain.stripXDir2 = static_cast<int8_t>((w1 >> 16) & 0xFFu);
+            terrain.stripMask0 = static_cast<uint16_t>((w3 >> 16) & 0xFFFFu);
+            terrain.stripMask1 = static_cast<uint16_t>( w3        & 0xFFFFu);
+            terrain.stripRowIdx = 0;
+            terrain.stripInProgress = (((terrain.stripMask0 | terrain.stripMask1) & NABOO_TERRAIN_DRAW_MASK) != 0);
+
+            terrainContinueStrip(state, false);
+        }
+
         void geometryGen(State *state, DisplayList **dl) {
             const uint32_t w0 = (*dl)->w0;
             const uint32_t w1 = (*dl)->w1;
-            const uint32_t mode = w1 & 0x3Fu;
+            const uint32_t mode = w1 & 0xFFu;
             const uint32_t *params = reinterpret_cast<const uint32_t *>(*dl);
             uint32_t extra = 0;
             switch (static_cast<NabooGeomGenMode>(mode)) {
-            case NABOO_GEN_DEFERRED_09: logDeferred("05G9", w0, w1); extra = 2; break;
-            case NABOO_GEN_DEFERRED_0C: logDeferred("05GC", w0, w1); extra = 2; break;
-            case NABOO_GEN_DEFERRED_0F:
+            case NABOO_GEN_TERRAIN_STRIP:
+            case NABOO_GEN_WATER_STRIP:
+                if (pendingCall != 0) {
+                    const uint32_t addr = pendingCall;
+                    pendingCall = 0;
+                    wr32(NABOO_DMEM_PENDING_SUBDL, 0);
+                    pushSubDl(state, dl, addr, *dl - 1);
+                    return;
+                }
+                terrainProcessStrip(state, params, mode == NABOO_GEN_WATER_STRIP);
+                extra = 2;
+                break;
+            case NABOO_GEN_TERRAIN_INIT_OR_LOD:
                 if (rd8(NABOO_DMEM_GEOM_STATE_37E) == 0) {
-                    logDeferred("0500", w0, w1);
+                    terrainInitUniforms(state, params);
                     extra = 7;
                 } else {
-                    logDeferred("05FF", w0, w1);
+                    terrainSetLodParams(state, params);
                     extra = 1;
                 }
                 break;
@@ -1920,7 +2542,11 @@ namespace RT64 {
                 genParticlesVertices(state, params);
                 extra = 2;
                 break;
-            case NABOO_GEN_RESET_STATE:
+            case NABOO_GEN_TERRAIN_END:
+                terrainRestoreBaseMode(state);
+                terrain.active = false;
+                terrain.stripInProgress = false;
+                terrain.tileMode = NABOO_TERRAIN_TILE_UNLIT;
                 wr8(NABOO_DMEM_GEOM_STATE_37E, 0);
                 extra = 0;
                 break;
@@ -2047,6 +2673,18 @@ namespace RT64 {
             case NABOO_DMEM_PENDING_SUBDL:
                 pendingCall = w1;
                 break;
+            case NABOO_DMEM_TERRAIN_STRIDE:
+                // Ring-buffer row stride wrap override (16-bit signed stored at DMEM 0xDBC).
+                terrain.rowStride = static_cast<int16_t>(w1 & 0xFFFFu);
+                break;
+            case NABOO_DMEM_MOVEWORD_590:
+            case NABOO_DMEM_TERRAIN_FADE_OML:
+            case NABOO_DMEM_TERRAIN_FADE_C0:
+            case NABOO_DMEM_TERRAIN_FADE_C1:
+            case NABOO_DMEM_TERRAIN_WATER_OML:
+            case NABOO_DMEM_TERRAIN_WATER_C0:
+            case NABOO_DMEM_TERRAIN_WATER_C1:
+                break;
             case NABOO_DMEM_CALCST_SCALE:
             case NABOO_DMEM_OTHERMODE_COND:
             case NABOO_DMEM_SCISSOR_BYPASS:
@@ -2140,8 +2778,46 @@ namespace RT64 {
             texRectCommon(state, dl, true);
         }
 
+        static void nabooSetCombine(State *state, DisplayList **dl) {
+            terrain.baseCombine0 = (*dl)->w0;
+            terrain.baseCombine1 = (*dl)->w1;
+            GBI_RDP::setCombine(state, dl);
+        }
+
         static void nabooBE(State *state, DisplayList **dl) {
-            logDeferred("0xBE", (*dl)->w0, (*dl)->w1);
+            // ov_12:1b08-1b74 (0xBE): execute any pending material sub-DL, set tile
+            // mode (0x0000 / 0x0078 / 0x8078) and quad corner S10.5 UVs, then resume
+            // the paused terrain/water strip.
+            if (pendingCall != 0) {
+                const uint32_t addr = pendingCall;
+                pendingCall = 0;
+                wr32(NABOO_DMEM_PENDING_SUBDL, 0);
+                pushSubDl(state, dl, addr, *dl - 1);
+                return;
+            }
+            if (!terrain.active || !terrain.stripInProgress) {
+                return;
+            }
+            const uint32_t w0 = (*dl)->w0;
+            const uint32_t w1 = (*dl)->w1;
+            terrain.tileMode = static_cast<int16_t>(w0 & 0xFFFFu);
+
+            const uint32_t lutBase = terrain.stripLutRowOff + (terrain.stripRowIdx != 0 ? 8u : 0u);
+            if (lutBase + 8u <= 120u) {
+                const int32_t xOff = int32_t(terrain.stripCurXOff);
+                const int32_t vT3 = (int32_t(terrain.triLut[lutBase + 1]) + xOff) >> 1; // (0, vMax)
+                const int32_t vT4 = (int32_t(terrain.triLut[lutBase + 2]) + xOff) >> 1; // (uMax, 0)
+                const int32_t vT5 = (int32_t(terrain.triLut[lutBase + 3]) + xOff) >> 1; // (0, 0)
+                const int32_t vT7 = (int32_t(terrain.triLut[lutBase + 6]) + xOff) >> 1; // (uMax, vMax)
+                const uint32_t stV = w1 & 0xFFFFu;
+                const uint32_t stU = w1 ^ stV;
+                if (vT5 >= 0 && vT5 < 32) terrain.vertST[vT5] = 0u;
+                if (vT7 >= 0 && vT7 < 32) terrain.vertST[vT7] = w1;
+                if (vT3 >= 0 && vT3 < 32) terrain.vertST[vT3] = stV;
+                if (vT4 >= 0 && vT4 < 32) terrain.vertST[vT4] = stU;
+            }
+
+            terrainContinueStrip(state, true);
         }
 
         static GBIReset f3dReset = nullptr;
@@ -2152,6 +2828,7 @@ namespace RT64 {
             }
             pendingCall = 0;
             f5dlDepth = 0;
+            terrain = NabooTerrainState{};
             curBaseMvpValid = false;
             curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
             curSplitActive = false;
@@ -2191,11 +2868,12 @@ namespace RT64 {
             gbi->map[NABOO_OP_SETOTHERMODE_H]    = &setOtherModeH;
             gbi->map[NABOO_OP_TEXTURE]           = &texture;
             gbi->map[NABOO_OP_MOVEWORD]          = &moveWord;
-            gbi->map[NABOO_OP_NOOP_BD]           = &noOp;
-            gbi->map[NABOO_OP_DEFERRED_BE]       = &nabooBE;
+            gbi->map[NABOO_OP_ENDDL_ALT]         = &endDl;
+            gbi->map[NABOO_OP_TERRAIN_RESUME]    = &nabooBE;
             gbi->map[NABOO_OP_TRI1]              = &tri1;
             gbi->map[NABOO_OP_TEXRECT]           = &texRect;
             gbi->map[NABOO_OP_TEXRECTFLIP]       = &texRectFlip;
+            gbi->map[NABOO_OP_SETCOMBINE]        = &nabooSetCombine;
         }
     }
 };
