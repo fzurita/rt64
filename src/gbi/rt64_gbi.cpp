@@ -155,6 +155,7 @@ namespace RT64 {
     const GBIInstance   L3DEX2_FIFO_2_08          = { "L3DEX2.fifo 2.08",                          GBIUCode::L3DEX2,      { false,  false,  false,  false,  false } }; // Needs confirmation.
     const GBIInstance   ZSORTP_0_33               = { "ZSortp 0.33",                               GBIUCode::Unknown,     { false,  false,  false,  false,  false } }; // Needs confirmation.
     const GBIInstance   F5_NABOO_IJ               = { "Factor5 Naboo (Indiana Jones)",             GBIUCode::F5NABOO,     { false,  false,  false,  false,  false } }; // IJIM pc_port: gspF5Indi_Naboo_ucode @0x400371b0, data @0x40047610.
+    const GBIInstance   F5_NABOO_BFN              = { "Factor5 Naboo (Battle for Naboo)",          GBIUCode::F5NABOO,     { false,  false,  false,  false,  false } }; // BFN pc_port: gspF5Indi_Naboo_ucode @0x4003A8C0, data @0x4004E8E0.
     
     // ****************************************************************************************
     // * Database of known UCode text and data segments.                                      *
@@ -162,8 +163,9 @@ namespace RT64 {
     // 
     //                  Length      Hash                    Known instances               
     //     
-    static std::array<GBISegment, 95> textSegments = {
+    static std::array<GBISegment, 96> textSegments = {
             GBISegment{ 0x1000,     0x6326DDEF39B95B19ULL,  { &F5_NABOO_IJ } }, // IJIM pc_port: Naboo text, swap32 mirror bytes, OSTask ucode_size 0x1000.
+            GBISegment{ 0x1000,     0x4B79F85075B03B40ULL,  { &F5_NABOO_BFN } }, // BFN pc_port: Naboo text, swap32 mirror bytes, OSTask ucode_size 0x1000.
             GBISegment{ 0x1408,     0x9C0926F5E466BE70ULL,  { &F3D_SDK_E } }, // Needs confirmation.
             GBISegment{ 0x1400,     0x34EAA6E921BCF1B2ULL,  { &F3D_SDK_F, &F3D_SDK_UNKNOWN_G, &F3D_SDK_UNKNOWN_H } }, // Needs confirmation.
             GBISegment{ 0x1408,     0x3E05E9BBE814C700ULL,  { &F3D_FIFO_SDK_E } }, // Needs confirmation.
@@ -260,8 +262,9 @@ namespace RT64 {
             GBISegment{ 0x10B0,     0xE8028E4BC6529E6EULL,  { &ZSORTP_0_33 } }, // Needs confirmation.
     };
 
-    static std::array<GBISegment, 106> dataSegments = {
+    static std::array<GBISegment, 107> dataSegments = {
             GBISegment{ 0xEC,       0x6B5092487903A81AULL,  { &F5_NABOO_IJ } }, // IJIM pc_port: Naboo data, swap32 mirror bytes, OSTask data_size 0xEC.
+            GBISegment{ 0xEC,       0x9AD45F4661015594ULL,  { &F5_NABOO_BFN } }, // BFN pc_port: Naboo data, swap32 mirror bytes, OSTask data_size 0xEC.
             GBISegment{ 0x800,      0xEEB10D73400213B3ULL,  { &F3D_SDK_E } }, // Needs confirmation.
             GBISegment{ 0x800,      0x49651E384B48F694ULL,  { &F3D_SDK_F } }, // Needs confirmation.
             GBISegment{ 0x800,      0x1A736198F90E81C5ULL,  { &F3D_SDK_UNKNOWN_G } }, // Needs confirmation.
