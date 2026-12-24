@@ -1639,9 +1639,20 @@ namespace RT64 {
             const NabooVertex &v = nabooVerts[vtxIdx];
             if (v.tfPos.w <= 0.0f) return;
 
+            const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
+                (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
+            const float wideScale = isWide
+                ? std::max(1.0f, float(state->ext.sharedQueueResources->resolutionScale.x) / float(state->ext.sharedQueueResources->resolutionScale.y))
+                : 1.0f;
+            const float xClip = 2.0f * wideScale;
+            const float ndcX = v.tfPos.x / v.tfPos.w;
+            const float ndcY = v.tfPos.y / v.tfPos.w;
+            const float ndcZ = v.tfPos.z / v.tfPos.w;
+            if (ndcX < -xClip || ndcX > xClip || ndcY < -2.0f || ndcY > 2.0f || ndcZ < -1.0f || ndcZ > 1.0f) return;
+
             const interop::RSPViewport &vp = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
-            const float screenX = (v.tfPos.x / v.tfPos.w) * vp.scale.x + vp.translate.x;
-            const float screenY = (-v.tfPos.y / v.tfPos.w) * vp.scale.y + vp.translate.y;
+            const float screenX = ndcX * vp.scale.x + vp.translate.x;
+            const float screenY = -ndcY * vp.scale.y + vp.translate.y;
             const bool flip = (params[0] & 1u) != 0;
 
             const uint32_t w_i = std::max(1u, static_cast<uint32_t>(v.tfPos.w));
@@ -1683,8 +1694,6 @@ namespace RT64 {
             const int32_t uly_i = int32_t(uly * 4.0f);
             const int32_t lrx_i = int32_t(lrx * 4.0f);
             const int32_t lry_i = int32_t(lry * 4.0f);
-            const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
-                (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
             const int32_t cl_ulx = isWide ? ulx_i : std::max(0, ulx_i);
             const int32_t cl_uly = std::max(0, uly_i);
             const int32_t cl_lrx = isWide ? lrx_i : std::max(0, lrx_i);
@@ -1707,20 +1716,22 @@ namespace RT64 {
             // Retail ov_15:1f1c-1f40: when G_FOG is set, emit SetFogColor with params[2] RGB + vertex fog alpha.
             const uint32_t geom = state->rsp->geometryModeStack[state->rsp->geometryModeStackSize - 1];
             if ((geom & G_FOG) != 0) {
-                const float ndcZ = v.tfPos.z / v.tfPos.w;
                 const int32_t fa = std::clamp(int32_t(ndcZ * state->rsp->fog.mul + state->rsp->fog.offset), 0, 255);
                 state->rdp->setFogColor((params[2] & 0xFFFFFF00u) | uint32_t(fa));
             }
 
             const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+            const uint8_t savedRectAspect = state->rdp->extended.global.rectAspect;
             if (isWide) {
                 state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+                state->rdp->extended.global.rectAspect = G_EX_ASPECT_ADJUST;
             }
             state->rdp->drawTexRect(
                 cl_ulx, cl_uly, cl_lrx, cl_lry,
                 state->rsp->textureState.tile,
                 S, T, dsdx_s, dtdy_s, flip);
             state->rdp->extended.global.scissorAspect = savedScissorAspect;
+            state->rdp->extended.global.rectAspect = savedRectAspect;
         }
 
         static uint32_t texrectGenVertexMask(State *state, uint32_t mask, uint32_t limAddr, uint32_t vtxPhys) {
@@ -1762,6 +1773,12 @@ namespace RT64 {
 
             ensureTransformAndProjection(state);
             const interop::RSPViewport &vp = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
+            const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
+                (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
+            const float wideScale = isWide
+                ? std::max(1.0f, float(state->ext.sharedQueueResources->resolutionScale.x) / float(state->ext.sharedQueueResources->resolutionScale.y))
+                : 1.0f;
+            const float xClip = 2.0f * wideScale;
 
             int32_t count = int32_t((params[0] >> 16) & 0xFFu);
             uint32_t vtxPhys = params[2] & 0xFFFFFFu;
@@ -1791,8 +1808,10 @@ namespace RT64 {
                     const float ndcX = tfPos.x * invWf;
                     const float ndcY = tfPos.y * invWf;
                     const float ndcZ = tfPos.z * invWf;
-                    // Retail ov_24:1e48 checks guardband clip bits 0x4343 (2x clip ratio + near/far Z).
-                    if (ndcX < -2.0f || ndcX > 2.0f || ndcY < -2.0f || ndcY > 2.0f || ndcZ < -1.0f || ndcZ > 1.0f) continue;
+                    // Retail ov_24:1e48 checks guardband clip bits 0x4343 (2x clip ratio + near/far Z);
+                    // scale horizontal guardband by aspect ratio in widescreen so outer-wing particles
+                    // in 21:9 / 32:9 are not hard-culled.
+                    if (ndcX < -xClip || ndcX > xClip || ndcY < -2.0f || ndcY > 2.0f || ndcZ < -1.0f || ndcZ > 1.0f) continue;
 
                     const float screenX = ndcX * vp.scale.x + vp.translate.x;
                     const float screenY = -ndcY * vp.scale.y + vp.translate.y;
@@ -1805,8 +1824,6 @@ namespace RT64 {
                     const uint32_t A = rd16LE(sizeAddr + 0);
                     const uint32_t C = rd16LE(sizeAddr + 2);
 
-                    const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
-                        (state->ext.sharedQueueResources->resolutionScale.x > state->ext.sharedQueueResources->resolutionScale.y * 1.01f);
                     uint64_t offset_x_i = (((xScale * inv_w) >> 32) * A) >> 32;
                     offset_x_i = std::clamp(offset_x_i, uint64_t(4), uint64_t(std::max(4u, maxX)));
                     const float offset_x_f = float(offset_x_i) / 4.0f;
@@ -1850,13 +1867,16 @@ namespace RT64 {
                     }
 
                     const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+                    const uint8_t savedRectAspect = state->rdp->extended.global.rectAspect;
                     if (isWide) {
                         state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+                        state->rdp->extended.global.rectAspect = G_EX_ASPECT_ADJUST;
                     }
                     state->rdp->drawTexRect(
                         cl_ulx, cl_uly, lrx_i, lry_i,
                         0, S, T, dsdx_i, dtdy_i, false);
                     state->rdp->extended.global.scissorAspect = savedScissorAspect;
+                    state->rdp->extended.global.rectAspect = savedRectAspect;
                 }
             }
         }
