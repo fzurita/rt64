@@ -2709,30 +2709,39 @@ namespace RT64 {
             }
         }
 
-        // [IJIM widescreen] Per-8-byte-slot bitset over 8 MiB RDRAM tagging
-        // fullscreen-snapshot G_TEXRECT commands (e.g. pause/inventory sepia
-        // background tiles) so they stretch cleanly across widescreen viewports
-        // while keeping HUD/title 2D sprites in their true 4:3 aspect ratio.
-        static constexpr uint32_t TEXRECT_STRETCH_WORDS = (8u * 1024u * 1024u) / (8u * 32u);
-        static uint32_t texRectStretchBits[TEXRECT_STRETCH_WORDS] = {};
+        // [IJIM widescreen] Per-8-byte-slot 2-bit mode table over 8 MiB RDRAM
+        // tagging G_TEXRECT commands for widescreen placement:
+        //   0 = normal (4:3 centered)
+        //   1 = stretch (full-viewport sepia pause/inventory snapshot tiles)
+        //   2 = left-anchored (bottom-left health dial tracks viewport left edge)
+        //   3 = right-anchored (top-right C/A buttons & bottom-right meter track right edge)
+        enum TexRectMode : uint8_t {
+            TEXRECT_MODE_NORMAL       = 0,
+            TEXRECT_MODE_STRETCH      = 1,
+            TEXRECT_MODE_ANCHOR_LEFT  = 2,
+            TEXRECT_MODE_ANCHOR_RIGHT = 3
+        };
+        static constexpr uint32_t TEXRECT_MODE_WORDS = (8u * 1024u * 1024u) / (8u * 16u);
+        static uint32_t texRectModeBits[TEXRECT_MODE_WORDS] = {};
 
-        void setTexRectStretch(uint32_t dlPhys, bool stretch) {
+        void setTexRectMode(uint32_t dlPhys, uint8_t mode) {
             const uint32_t slot = (dlPhys & NABOO_RDRAM_ADDR_MASK) >> 3;
-            const uint32_t wordIdx = slot >> 5;
-            if (wordIdx >= TEXRECT_STRETCH_WORDS) return;
-            const uint32_t mask = 1u << (slot & 31u);
-            if (stretch) {
-                texRectStretchBits[wordIdx] |= mask;
-            } else {
-                texRectStretchBits[wordIdx] &= ~mask;
-            }
+            const uint32_t wordIdx = slot >> 4;
+            if (wordIdx >= TEXRECT_MODE_WORDS) return;
+            const uint32_t shift = (slot & 15u) * 2u;
+            texRectModeBits[wordIdx] = (texRectModeBits[wordIdx] & ~(3u << shift)) | (uint32_t(mode & 3u) << shift);
         }
 
-        static inline bool isTexRectStretch(uint32_t dlPhys) {
+        void setTexRectStretch(uint32_t dlPhys, bool stretch) {
+            setTexRectMode(dlPhys, stretch ? TEXRECT_MODE_STRETCH : TEXRECT_MODE_NORMAL);
+        }
+
+        static inline uint8_t getTexRectMode(uint32_t dlPhys) {
             const uint32_t slot = (dlPhys & NABOO_RDRAM_ADDR_MASK) >> 3;
-            const uint32_t wordIdx = slot >> 5;
-            if (wordIdx >= TEXRECT_STRETCH_WORDS) return false;
-            return (texRectStretchBits[wordIdx] & (1u << (slot & 31u))) != 0u;
+            const uint32_t wordIdx = slot >> 4;
+            if (wordIdx >= TEXRECT_MODE_WORDS) return TEXRECT_MODE_NORMAL;
+            const uint32_t shift = (slot & 15u) * 2u;
+            return uint8_t((texRectModeBits[wordIdx] >> shift) & 3u);
         }
 
         static void texRectCommon(State *state, DisplayList **dl, bool flip) {
@@ -2746,7 +2755,7 @@ namespace RT64 {
             const uint32_t dlPhys = (state->RDRAM != nullptr)
                 ? uint32_t(reinterpret_cast<const uint8_t *>(*dl) - state->RDRAM)
                 : 0u;
-            const bool stretch = isTexRectStretch(dlPhys);
+            const uint8_t mode = getTexRectMode(dlPhys);
             const int32_t ulx = (*dl)->p1(12, 12);
             const int32_t uly = (*dl)->p1(0, 12);
             const int32_t lrx = (*dl)->p0(12, 12);
@@ -2757,13 +2766,29 @@ namespace RT64 {
             const int16_t ult = (*dl)->p0(0, 16);
             const int16_t dsdx = (*dl)->p1(16, 16);
             const int16_t dtdy = (*dl)->p1(0, 16);
-            if (stretch) {
+            if (mode == TEXRECT_MODE_STRETCH) {
                 const uint8_t savedRectAspect = state->rdp->extended.global.rectAspect;
                 const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
                 state->rdp->extended.global.rectAspect = G_EX_ASPECT_STRETCH;
                 state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
                 state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);
                 state->rdp->extended.global.rectAspect = savedRectAspect;
+                state->rdp->extended.global.scissorAspect = savedScissorAspect;
+            } else if (mode == TEXRECT_MODE_ANCHOR_LEFT || mode == TEXRECT_MODE_ANCHOR_RIGHT) {
+                ExtendedAlignment align = state->rdp->extended.global.rect;
+                if (mode == TEXRECT_MODE_ANCHOR_LEFT) {
+                    align.leftOrigin = G_EX_ORIGIN_LEFT;
+                    align.rightOrigin = G_EX_ORIGIN_LEFT;
+                } else {
+                    align.leftOrigin = G_EX_ORIGIN_RIGHT;
+                    align.rightOrigin = G_EX_ORIGIN_RIGHT;
+                    const int32_t fbWidthFixed = int32_t(state->rdp->colorImage.width) * 4;
+                    align.leftOffset -= fbWidthFixed;
+                    align.rightOffset -= fbWidthFixed;
+                }
+                const uint8_t savedScissorAspect = state->rdp->extended.global.scissorAspect;
+                state->rdp->extended.global.scissorAspect = G_EX_ASPECT_STRETCH;
+                state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip, align);
                 state->rdp->extended.global.scissorAspect = savedScissorAspect;
             } else {
                 state->rdp->drawTexRect(ulx, uly, lrx, lry, tile, uls, ult, dsdx, dtdy, flip);

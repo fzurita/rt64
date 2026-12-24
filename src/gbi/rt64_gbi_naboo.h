@@ -15,6 +15,7 @@ namespace RT64 {
         uint32_t setCameraSegment(uint32_t camId, const float *view16, const float *proj16);
         void setMatrixSplit(uint32_t phys, uint32_t matrixId, uint32_t camSlot,
                             const float *model16, bool isWorldOffset);
+        void setTexRectMode(uint32_t dlPhys, uint8_t mode);
         void setTexRectStretch(uint32_t dlPhys, bool stretch);
     };
 };
