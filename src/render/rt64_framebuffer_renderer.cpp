@@ -1437,10 +1437,17 @@ namespace RT64 {
         targetDrawCall.sceneIndices.clear();
 
         const float SimilarityPercentage = 0.1f; // TODO: Make more strict once VI ratios are in.
-        const float scissorRatio = static_cast<float>(fbPair.scissorRect.width(false, true)) / static_cast<float>(fbPair.scissorRect.height(false, true));
+        const int32_t scissorWidth = fbPair.scissorRect.width(false, true);
+        const int32_t scissorHeight = fbPair.scissorRect.height(false, true);
+        const float scissorRatio = static_cast<float>(scissorWidth) / static_cast<float>(scissorHeight);
         const float fbRatio = (p.fbHeight > 0) ? (static_cast<float>(p.fbWidth) / static_cast<float>(p.fbHeight)) : p.aspectRatioSource;
         const bool matchesFbRatio = (p.fbWidth >= 256) && (abs((scissorRatio / fbRatio) - 1.0f) < SimilarityPercentage);
-        const bool adjustRatio = (abs((scissorRatio / p.aspectRatioSource) - 1.0f) < SimilarityPercentage) || matchesFbRatio;
+        const bool matchesViFb = (p.fbWidth >= 256) && (p.curWorkload != nullptr) &&
+            (p.curWorkload->viFbSize[0] == p.fbWidth) && (p.curWorkload->viFbSize[1] > 0) &&
+            (scissorWidth > 0) && (scissorHeight > 0) &&
+            (static_cast<uint32_t>(scissorWidth) * 10u >= p.fbWidth * 9u) &&
+            (static_cast<uint32_t>(scissorHeight) * 2u >= p.curWorkload->viFbSize[1]);
+        const bool adjustRatio = (abs((scissorRatio / p.aspectRatioSource) - 1.0f) < SimilarityPercentage) || matchesFbRatio || matchesViFb;
         const float aspectRatioScale = adjustRatio ? (p.aspectRatioTarget / p.aspectRatioSource) : 1.0f;
         InstanceDrawCall instanceDrawCall;
         interop::RenderIndices renderIndices;

@@ -2070,7 +2070,11 @@ namespace RT64 {
         }
 
         if (viHistory.top().vi.visible()) {
-            workload.viFbSize = viHistory.top().vi.fbSize();
+            const VI &topVi = viHistory.top().vi;
+            workload.viFbSize = topVi.fbSize();
+            const uint32_t hSpan = (topVi.hRegion.hEnd > topVi.hRegion.hStart) ? (topVi.hRegion.hEnd - topVi.hRegion.hStart) : 0;
+            const uint32_t vSpan = (topVi.vRegion.vEnd > topVi.vRegion.vStart) ? (topVi.vRegion.vEnd - topVi.vRegion.vStart) : 0;
+            workload.viActiveScanSize = ((hSpan > 0) && (vSpan > 0)) ? hlslpp::uint2(hSpan, vSpan) : hlslpp::uint2(0, 0);
         }
 
         // Log and reset profilers.

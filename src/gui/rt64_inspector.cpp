@@ -87,6 +87,36 @@ namespace RT64 {
         ImPlot::CreateContext();
         ImGui::StyleColorsDark();
 
+        // [dpiFont] Load a scalable system TrueType font (fallback: vector
+        // default) before the first NewFrame() so ImGui 1.93's dynamic font
+        // atlas rasterizes crisp glyphs at any Windows/Linux DPI scale.
+        {
+            ImGuiIO &io = ImGui::GetIO();
+            static const char *kFonts[] = {
+#           ifdef _WIN32
+                "C:\\Windows\\Fonts\\segoeui.ttf",
+                "C:\\Windows\\Fonts\\arial.ttf",
+#           else
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+#           endif
+            };
+            bool loaded = false;
+            for (const char *fp : kFonts) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(fp, ec)) {
+                    if (io.Fonts->AddFontFromFileTTF(fp, 15.0f) != nullptr) {
+                        loaded = true;
+                        break;
+                    }
+                }
+            }
+            if (!loaded) {
+                io.Fonts->AddFontDefaultVector();
+            }
+        }
+
         if (sdlWindow != nullptr) {
             ImGui_ImplSDL3_InitForOther(sdlWindow);
             // [padLock] Never let ImGui poll gamepads. Inspector::newFrame runs
