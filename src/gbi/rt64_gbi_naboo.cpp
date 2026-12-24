@@ -37,7 +37,60 @@ namespace RT64 {
         // MOVEWORD / Gfx words use swap32 (rd32/wr32/rd16/rd8); DMA'd guest
         // structs (vertices, lights, normals, colors) keep their exact pc_port
         // host memory layout and are read via typed LE helpers below.
-        static uint8_t dmem[0x1000] = {};
+        static constexpr uint32_t NABOO_DMEM_SIZE             = 0x1000u;
+        static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_0     = 0x004u;
+        static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_1     = 0x00Cu;
+        static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_2     = 0x014u;
+        static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_3     = 0x01Cu;
+        static constexpr uint32_t NABOO_DMEM_CALCST_SCALE     = 0x0ECu;
+        static constexpr uint32_t NABOO_DMEM_OTHERMODE_COND   = 0x11Cu;
+        static constexpr uint32_t NABOO_DMEM_SCISSOR_BYPASS   = 0x120u;
+        static constexpr uint32_t NABOO_DMEM_VTX_OFF_XY       = 0x128u;
+        static constexpr uint32_t NABOO_DMEM_VTX_OFF_Z        = 0x12Cu;
+        static constexpr uint32_t NABOO_DMEM_TEXTURE_CMD      = 0x148u;
+        static constexpr uint32_t NABOO_DMEM_PERSPNORM        = 0x14Cu;
+        static constexpr uint32_t NABOO_DMEM_VTX_BASE_ADDR    = 0x154u;
+        static constexpr uint32_t NABOO_DMEM_COLOR_MOD_EVEN   = 0x158u;
+        static constexpr uint32_t NABOO_DMEM_COLOR_MOD_ODD    = 0x15Cu;
+        static constexpr uint32_t NABOO_DMEM_FOG_MUL          = 0x160u;
+        static constexpr uint32_t NABOO_DMEM_FOG_OFF          = 0x164u;
+        static constexpr uint32_t NABOO_DMEM_VTX_BUF          = 0x170u;
+        static constexpr uint32_t NABOO_DMEM_GEOM_STATE_37E   = 0x37Eu;
+        static constexpr uint32_t NABOO_DMEM_LIGHT_MODE       = 0x58Bu;
+        static constexpr uint32_t NABOO_DMEM_PENDING_SUBDL    = 0x58Cu;
+        static constexpr uint32_t NABOO_DMEM_POST_LIGHT_TINT  = 0x5A8u;
+        static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_LO    = 0x5B0u;
+        static constexpr uint32_t NABOO_DMEM_BONE_LIGHT_HI    = 0x5B4u;
+        static constexpr uint32_t NABOO_DMEM_LIGHT_BUF        = 0xB00u;
+        static constexpr uint32_t NABOO_DMEM_PARTICLE_STATE   = 0xC10u;
+        static constexpr uint32_t NABOO_DMEM_COLOR_SCRATCH    = 0xD40u;
+        static constexpr uint32_t NABOO_DMEM_STREAM_PTR       = 0xFD4u;
+        static constexpr uint32_t NABOO_DMEM_STREAM_NEXT      = 0xFD8u;
+        static constexpr uint32_t NABOO_DMEM_STREAM_REM       = 0xFDCu;
+        static constexpr uint32_t NABOO_STREAM_CHUNK_BYTES    = 0x100u;
+
+        static constexpr uint32_t NABOO_CMD_MOVEMEM_VP        = 0x0101300Fu;
+        static constexpr uint32_t NABOO_CMD_MOVEMEM_MTX_MAIN  = 0x0105C03Fu;
+        static constexpr uint32_t NABOO_CMD_MOVEMEM_MTX_SEC   = 0x010E403Fu;
+
+        enum NabooMoveMemSub : uint32_t {
+            NABOO_MM_MATRIX_VP = 0,
+            NABOO_MM_VERTEX    = 1,
+            NABOO_MM_LIGHTING  = 2
+        };
+
+        enum NabooGeomGenMode : uint32_t {
+            NABOO_GEN_DEFERRED_09  = 0x09,
+            NABOO_GEN_DEFERRED_0C  = 0x0C,
+            NABOO_GEN_DEFERRED_0F  = 0x0F,
+            NABOO_GEN_SPRITE_QUAD  = 0x15,
+            NABOO_GEN_VERTICES     = 0x18,
+            NABOO_GEN_INDI_TEXRECT = 0x24,
+            NABOO_GEN_PARTICLES    = 0x27,
+            NABOO_GEN_RESET_STATE  = 0x4F
+        };
+
+        static uint8_t dmem[NABOO_DMEM_SIZE] = {};
 
         // Factor5 chunk-chain DL stack (mirrors RSP DMEM+0xFE0 stack + 0x5A0 next).
         static constexpr int F5DL_MAX_DEPTH = 64;
@@ -556,62 +609,62 @@ namespace RT64 {
 
         static void dmaSegmented(State *state, uint32_t dstDMEM, uint32_t countByte) {
             if (countByte == 0) return;
-            int32_t a0 = int32_t(countByte);
-            uint32_t a2 = rd32(0xFDC);
-            int32_t a3 = a0 + 1;
-            int32_t a1 = int32_t(a2) - a3;
-            uint32_t v1 = dstDMEM;
-            while (a1 < 0) {
-                const uint32_t v0 = rd32(0xFD4) & 0xFFFFFFu;
-                a3 = a0 - int32_t(a2);
-                uint32_t len = a2;
-                if (v1 >= 0x1000u) {
-                    dmaGuardDrop("dmaSegmented-loop-dst", v1, len, v0);
+            int32_t remCount = int32_t(countByte);
+            uint32_t chunkRem = rd32(NABOO_DMEM_STREAM_REM);
+            int32_t bytesToCopy = remCount + 1;
+            int32_t chunkAfter = int32_t(chunkRem) - bytesToCopy;
+            uint32_t dstCur = dstDMEM;
+            while (chunkAfter < 0) {
+                const uint32_t srcPhys = rd32(NABOO_DMEM_STREAM_PTR) & 0xFFFFFFu;
+                bytesToCopy = remCount - int32_t(chunkRem);
+                uint32_t len = chunkRem;
+                if (dstCur >= NABOO_DMEM_SIZE) {
+                    dmaGuardDrop("dmaSegmented-loop-dst", dstCur, len, srcPhys);
                     len = 0;
                 } else {
-                    if (v1 + len > 0x1000u) len = 0x1000u - v1;
-                    if (v0 >= RDRAMSize) {
-                        dmaGuardDrop("dmaSegmented-loop-src", v1, len, v0);
+                    if (dstCur + len > NABOO_DMEM_SIZE) len = NABOO_DMEM_SIZE - dstCur;
+                    if (srcPhys >= RDRAMSize) {
+                        dmaGuardDrop("dmaSegmented-loop-src", dstCur, len, srcPhys);
                         len = 0;
-                    } else if (v0 + len > RDRAMSize) {
-                        len = RDRAMSize - v0;
+                    } else if (srcPhys + len > RDRAMSize) {
+                        len = RDRAMSize - srcPhys;
                     }
                 }
-                if (len) memcpy(dmem + v1, state->fromRDRAM(v0), len);
-                v1 += a2;
-                a0 = a3;
-                const uint32_t w1seg = rd32(0xFD8) & 0xFFFFFFu;
-                wr32(0xFD8, rd32RDRAM(state, w1seg));
-                wr32(0xFDC, 0x100u);
-                wr32(0xFD4, w1seg + 8u);
-                a2 = rd32(0xFDC);
-                a3 = a0 + 1;
-                a1 = int32_t(a2) - a3;
+                if (len) memcpy(dmem + dstCur, state->fromRDRAM(srcPhys), len);
+                dstCur += chunkRem;
+                remCount = bytesToCopy;
+                const uint32_t nextChunk = rd32(NABOO_DMEM_STREAM_NEXT) & 0xFFFFFFu;
+                wr32(NABOO_DMEM_STREAM_NEXT, rd32RDRAM(state, nextChunk));
+                wr32(NABOO_DMEM_STREAM_REM, NABOO_STREAM_CHUNK_BYTES);
+                wr32(NABOO_DMEM_STREAM_PTR, nextChunk + 8u);
+                chunkRem = rd32(NABOO_DMEM_STREAM_REM);
+                bytesToCopy = remCount + 1;
+                chunkAfter = int32_t(chunkRem) - bytesToCopy;
             }
-            const uint32_t v0 = rd32(0xFD4) & 0xFFFFFFu;
-            uint32_t len = (a0 >= 0) ? (uint32_t(a0) + 1u) : 0u;
-            if (a0 < 0) dmaGuardDrop("dmaSegmented-tail-negcount", v1, uint32_t(a0), v0);
-            if (v1 >= 0x1000u) {
-                dmaGuardDrop("dmaSegmented-tail-dst", v1, len, v0);
+            const uint32_t srcPhys = rd32(NABOO_DMEM_STREAM_PTR) & 0xFFFFFFu;
+            uint32_t len = (remCount >= 0) ? (uint32_t(remCount) + 1u) : 0u;
+            if (remCount < 0) dmaGuardDrop("dmaSegmented-tail-negcount", dstCur, uint32_t(remCount), srcPhys);
+            if (dstCur >= NABOO_DMEM_SIZE) {
+                dmaGuardDrop("dmaSegmented-tail-dst", dstCur, len, srcPhys);
                 len = 0;
             } else {
-                if (v1 + len > 0x1000u) len = 0x1000u - v1;
-                if (v0 >= RDRAMSize) {
-                    dmaGuardDrop("dmaSegmented-tail-src", v1, len, v0);
+                if (dstCur + len > NABOO_DMEM_SIZE) len = NABOO_DMEM_SIZE - dstCur;
+                if (srcPhys >= RDRAMSize) {
+                    dmaGuardDrop("dmaSegmented-tail-src", dstCur, len, srcPhys);
                     len = 0;
-                } else if (v0 + len > RDRAMSize) {
-                    len = RDRAMSize - v0;
+                } else if (srcPhys + len > RDRAMSize) {
+                    len = RDRAMSize - srcPhys;
                 }
             }
-            if (len) memcpy(dmem + v1, state->fromRDRAM(v0), len);
-            wr32(0xFDC, uint32_t(a1));
-            wr32(0xFD4, v0 + uint32_t(a3));
-            if (a1 == 0) {
-                const uint32_t w1seg = rd32(0xFD8) & 0xFFFFFFu;
-                if (w1seg != 0) {
-                    wr32(0xFD8, rd32RDRAM(state, w1seg));
-                    wr32(0xFDC, 0x100u);
-                    wr32(0xFD4, w1seg + 8u);
+            if (len) memcpy(dmem + dstCur, state->fromRDRAM(srcPhys), len);
+            wr32(NABOO_DMEM_STREAM_REM, uint32_t(chunkAfter));
+            wr32(NABOO_DMEM_STREAM_PTR, srcPhys + uint32_t(bytesToCopy));
+            if (chunkAfter == 0) {
+                const uint32_t nextChunk = rd32(NABOO_DMEM_STREAM_NEXT) & 0xFFFFFFu;
+                if (nextChunk != 0) {
+                    wr32(NABOO_DMEM_STREAM_NEXT, rd32RDRAM(state, nextChunk));
+                    wr32(NABOO_DMEM_STREAM_REM, NABOO_STREAM_CHUNK_BYTES);
+                    wr32(NABOO_DMEM_STREAM_PTR, nextChunk + 8u);
                 }
             }
         }
@@ -1163,11 +1216,11 @@ namespace RT64 {
                 }
             }
             const uint32_t sub = (w0 >> 20) & 3u;
-            switch (sub) {
-            case 0:
-                if (w0 == 0x0101300Fu) {
+            switch (static_cast<NabooMoveMemSub>(sub)) {
+            case NABOO_MM_MATRIX_VP:
+                if (w0 == NABOO_CMD_MOVEMEM_VP) {
                     setViewportNativeLE(state, w1);
-                } else if (w0 == 0x0105C03Fu) {
+                } else if (w0 == NABOO_CMD_MOVEMEM_MTX_MAIN) {
                     const uint32_t phys = w1 & 0xFFFFFFu;
                     if (phys + 64u <= RDRAMSize) {
                         const NabooMtxEntry *e = lookupMatrixEntry(phys);
@@ -1213,23 +1266,23 @@ namespace RT64 {
                                               uint8_t(rsp->projMask | rsp->loadMask));
                         }
                     }
-                } else if (w0 == 0x010E403Fu) {
+                } else if (w0 == NABOO_CMD_MOVEMEM_MTX_SEC) {
                     loadSTMatrix(state, w1 & 0xFFFFFFu);
                 }
                 break;
-            case 1:
+            case NABOO_MM_VERTEX:
                 if ((w0 & 0x400000u) != 0) {
                     loadVtx(state, w0, w1);
                 } else {
                     adjustVtx(state, w0, w1);
                 }
                 break;
-            case 2: {
+            case NABOO_MM_LIGHTING: {
                 const uint32_t dataAddr = (w0 >> 8) & 0xFFFu;
                 if ((w0 >> 22) & 2u) {
                     rebuildAndAdjustColors(dataAddr, (w1 >> 24) & 0xFFu);
                 }
-                const uint32_t c = ((w1 >> 24) & 0xFFu) | uint32_t(rd8(0x58B));
+                const uint32_t c = ((w1 >> 24) & 0xFFu) | uint32_t(rd8(NABOO_DMEM_LIGHT_MODE));
                 if ((c & 0x80u) == 0) {
                     if ((w0 >> 22) & 1u) {
                         lightingOverlay1(w0, w1);
@@ -1242,7 +1295,7 @@ namespace RT64 {
                 break;
             }
             default:
-                wr8(0x58B, uint8_t(w1 >> 24));
+                wr8(NABOO_DMEM_LIGHT_MODE, uint8_t(w1 >> 24));
                 break;
             }
         }
@@ -1251,9 +1304,9 @@ namespace RT64 {
             const uint32_t w0 = (*dl)->w0;
             const uint32_t w1 = (*dl)->w1;
             const uint32_t phys = w1 & 0xFFFFFFu;
-            wr32(0xFD4, phys + 8u);
-            wr32(0xFD8, rd32RDRAM(state, phys));
-            wr32(0xFDC, w0 & 0x1FFu);
+            wr32(NABOO_DMEM_STREAM_PTR, phys + 8u);
+            wr32(NABOO_DMEM_STREAM_NEXT, rd32RDRAM(state, phys));
+            wr32(NABOO_DMEM_STREAM_REM, w0 & 0x1FFu);
         }
 
         // ---- F5INDI_CalcST & Triangle submission (0xB4 TRI2, 0xBF TRI1) ----
@@ -1752,13 +1805,13 @@ namespace RT64 {
                 }
             }
 
-            memcpy(state->fromRDRAM(vtxPhys), dmem + 0x170u, 256);
+            memcpy(state->fromRDRAM(vtxPhys), dmem + NABOO_DMEM_VTX_BUF, 256);
             if ((M & 0x04u) == 0) {
                 const uint32_t newL = L & (~Q);
                 memcpy(state->fromRDRAM(statePhys), &newL, 4);
                 // Retail ov_27:1f84-1f90 writes back the full 256-byte particle state block.
                 if (lightPhys + 256u <= RDRAMSize) {
-                    memcpy(state->fromRDRAM(lightPhys), dmem + 0xB00u, 256);
+                    memcpy(state->fromRDRAM(lightPhys), dmem + NABOO_DMEM_LIGHT_BUF, 256);
                 }
             }
         }
@@ -1769,11 +1822,11 @@ namespace RT64 {
             const uint32_t mode = w1 & 0x3Fu;
             const uint32_t *params = reinterpret_cast<const uint32_t *>(*dl);
             uint32_t extra = 0;
-            switch (mode) {
-            case 0x09: logDeferred("05G9", w0, w1); extra = 2; break;
-            case 0x0C: logDeferred("05GC", w0, w1); extra = 2; break;
-            case 0x0F:
-                if (rd8(0x37E) == 0) {
+            switch (static_cast<NabooGeomGenMode>(mode)) {
+            case NABOO_GEN_DEFERRED_09: logDeferred("05G9", w0, w1); extra = 2; break;
+            case NABOO_GEN_DEFERRED_0C: logDeferred("05GC", w0, w1); extra = 2; break;
+            case NABOO_GEN_DEFERRED_0F:
+                if (rd8(NABOO_DMEM_GEOM_STATE_37E) == 0) {
                     logDeferred("0500", w0, w1);
                     extra = 7;
                 } else {
@@ -1781,38 +1834,38 @@ namespace RT64 {
                     extra = 1;
                 }
                 break;
-            case 0x15:
+            case NABOO_GEN_SPRITE_QUAD:
                 if (pendingCall != 0) {
                     const uint32_t addr = pendingCall;
                     pendingCall = 0;
-                    wr32(0x58C, 0);
+                    wr32(NABOO_DMEM_PENDING_SUBDL, 0);
                     pushSubDl(state, dl, addr, *dl - 1);
                     return;
                 }
                 spriteQuadTexrectGen(state, params);
                 extra = 3;
                 break;
-            case 0x18:
+            case NABOO_GEN_VERTICES:
                 genVertices(state, w0, w1);
                 extra = 0;
                 break;
-            case 0x24:
+            case NABOO_GEN_INDI_TEXRECT:
                 if (pendingCall != 0) {
                     const uint32_t addr = pendingCall;
                     pendingCall = 0;
-                    wr32(0x58C, 0);
+                    wr32(NABOO_DMEM_PENDING_SUBDL, 0);
                     pushSubDl(state, dl, addr, *dl - 1);
                     return;
                 }
                 indiTexrectGen(state, params);
                 extra = 4;
                 break;
-            case 0x27:
+            case NABOO_GEN_PARTICLES:
                 genParticlesVertices(state, params);
                 extra = 2;
                 break;
-            case 0x4F:
-                wr8(0x37E, 0);
+            case NABOO_GEN_RESET_STATE:
+                wr8(NABOO_DMEM_GEOM_STATE_37E, 0);
                 extra = 0;
                 break;
             default:
@@ -1884,13 +1937,13 @@ namespace RT64 {
         }
 
         static void setOtherModeL(State *state, DisplayList **dl) {
-            if ((((*dl)->w0 >> 23) & 1u) != rd32(0x11C)) return;
+            if ((((*dl)->w0 >> 23) & 1u) != rd32(NABOO_DMEM_OTHERMODE_COND)) return;
             uint32_t w1 = (*dl)->w1;
             // [IJIM] When per-sector portal scissor is bypassed (DMEM 0x120 != 0),
             // force Z_CMP=1 (bit 4) on opaque depth-writing sector draws (Z_UPD=1,
             // FORCE_BL=0) so behind-wall/under-floor sectors cannot paint over
             // foreground geometry.
-            if (rd32(0x120) != 0u && (state->rdp->otherMode.L & 4u) == 0u &&
+            if (rd32(NABOO_DMEM_SCISSOR_BYPASS) != 0u && (state->rdp->otherMode.L & 4u) == 0u &&
                 (w1 & 0x20u) != 0u && (w1 & 0x4000u) == 0u) {
                 w1 |= 0x10u;
             }
@@ -1904,7 +1957,7 @@ namespace RT64 {
             const uint16_t sc = (*dl)->p1(16, 16);
             const uint16_t tc = (*dl)->p1(0, 16);
             state->rsp->setTexture(tile, level, on, sc, tc);
-            wr32(0x148, (*dl)->w0);
+            wr32(NABOO_DMEM_TEXTURE_CMD, (*dl)->w0);
             uint32_t &geom = state->rsp->geometryModeStack[state->rsp->geometryModeStackSize - 1];
             if (((geom ^ (*dl)->w0) & 2u) != 0) {
                 geom ^= 2u;
@@ -1916,27 +1969,39 @@ namespace RT64 {
             const uint32_t w1 = (*dl)->w1;
             wr32(dest, w1);
             switch (dest) {
-            case 0x004: case 0x00C: case 0x014: case 0x01C:
+            case NABOO_DMEM_CLIP_RATIO_0:
+            case NABOO_DMEM_CLIP_RATIO_1:
+            case NABOO_DMEM_CLIP_RATIO_2:
+            case NABOO_DMEM_CLIP_RATIO_3:
                 state->rsp->setClipRatioEdge(uint8_t((dest - 4) / 8), int16_t(w1 & 0xFFFFu));
                 break;
-            case 0x160:
+            case NABOO_DMEM_FOG_MUL:
                 // Retail IMEM 1978-19a4: fogAlpha = clamp((ndcZ * mul_s16_16 + off_s16_16) * 255, 0, 255).
                 // RSPProcessCS.hlsl computes ((max(z,0)/w) * rspFog.mul + rspFog.offset) / 255.0.
                 state->rsp->fog.mul = float(static_cast<int32_t>(w1)) * (255.0f / 65536.0f);
                 state->rsp->fogChanged = true;
                 break;
-            case 0x164:
+            case NABOO_DMEM_FOG_OFF:
                 state->rsp->fog.offset = float(static_cast<int32_t>(w1)) * (255.0f / 65536.0f);
                 state->rsp->fogChanged = true;
                 break;
-            case 0x14C:
+            case NABOO_DMEM_PERSPNORM:
                 state->rsp->setPerspNorm(w1);
                 break;
-            case 0x58C:
+            case NABOO_DMEM_PENDING_SUBDL:
                 pendingCall = w1;
                 break;
-            case 0x0EC: case 0x11C: case 0x120: case 0x128: case 0x12C: case 0x154:
-            case 0x158: case 0x15C: case 0x5A8: case 0x5B0: case 0x5B4:
+            case NABOO_DMEM_CALCST_SCALE:
+            case NABOO_DMEM_OTHERMODE_COND:
+            case NABOO_DMEM_SCISSOR_BYPASS:
+            case NABOO_DMEM_VTX_OFF_XY:
+            case NABOO_DMEM_VTX_OFF_Z:
+            case NABOO_DMEM_VTX_BASE_ADDR:
+            case NABOO_DMEM_COLOR_MOD_EVEN:
+            case NABOO_DMEM_COLOR_MOD_ODD:
+            case NABOO_DMEM_POST_LIGHT_TINT:
+            case NABOO_DMEM_BONE_LIGHT_LO:
+            case NABOO_DMEM_BONE_LIGHT_HI:
                 break;
             default: {
                 unsigned c = ++moveWordSeen[dest];
