@@ -1186,6 +1186,13 @@ namespace RT64 {
                     }
                 }
                 
+                // Drain asynchronously queued texture uploads before measuring the
+                // per-frame render budget so one-time mission-entry texture streaming
+                // never inflates frame 0's measuredFrameMicro and falsely skips
+                // interpolated sub-frames (frame 1+).
+                ext.textureCache->waitForGPUUploads();
+                workloadTimer.reset();
+
                 const int64_t originalTimeMicro = (workload.viOriginalRate > 0) ? (1000000 / workload.viOriginalRate) : 0;
                 const int64_t setupTimeMicro = workloadTimer.elapsedMicroseconds();
                 const int64_t adjustedTimeWindowMicro = originalTimeMicro - setupTimeMicro;

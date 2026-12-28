@@ -623,9 +623,12 @@ namespace RT64 {
             // cycling (no acquire) there is no image to release --
             // vkQueuePresentKHR to a FIFO headless surface stalls.
             if (!ext.offline && presentFrame && swapChainValid) {
+                const std::chrono::nanoseconds presentPeriod = (targetRate > 0) ? std::chrono::nanoseconds(1'000'000'000 / targetRate) : std::chrono::nanoseconds(0);
+                Timestamp scheduledTarget = Timestamp();
                 // Wait until the approximate time the next present should be at the current intended rate.
                 if ((presentTimestamp != Timestamp()) && (targetRate > 0) && (targetRate > viOriginalRate)) {
-                    Timer::preciseSleepUntil(presentTimestamp + std::chrono::nanoseconds(1'000'000'000 / targetRate));
+                    scheduledTarget = presentTimestamp + presentPeriod;
+                    Timer::preciseSleepUntil(scheduledTarget);
                 }
 
                 if (ext.swapChainPresentWaitEnabled) {
@@ -633,7 +636,16 @@ namespace RT64 {
                 }
 
                 RenderCommandSemaphore *waitSemaphore = drawSemaphores[swapChainIndex].get();
-                presentTimestamp = Timer::current();
+                // Phase-lock presentTimestamp to the scheduled cadence whenever we stayed within
+                // one period so sub-millisecond wake jitter and swapChain->wait() overhead never
+                // accumulate into monotonic drift against the 60 Hz guest VI clock.
+                const Timestamp now = Timer::current();
+                if ((scheduledTarget != Timestamp()) && (now < (scheduledTarget + presentPeriod))) {
+                    presentTimestamp = scheduledTarget;
+                }
+                else {
+                    presentTimestamp = now;
+                }
                 swapChainValid = ext.swapChain->present(swapChainIndex, &waitSemaphore, 1);
                 if (swapChainValid) {
                     presentCount.fetch_add(1, std::memory_order_relaxed);
