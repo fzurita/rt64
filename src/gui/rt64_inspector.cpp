@@ -260,6 +260,17 @@ namespace RT64 {
         frameMutex.lock();
         
         if (sdlWindow != nullptr) {
+            // Drain SDL input events queued from the main thread's sdlEventFilter
+            // safely on the ImGui frame thread so high-FPS / Turbo frames never
+            // race ImGui::GetIO().InputEventsQueue and drop menu clicks.
+            std::vector<SDL_Event> localEvents;
+            {
+                std::lock_guard<std::mutex> evLock(sdlEventMutex);
+                localEvents.swap(pendingSdlEvents);
+            }
+            for (const SDL_Event &ev : localEvents) {
+                ImGui_ImplSDL3_ProcessEvent(&ev);
+            }
             ImGui_ImplSDL3_NewFrame();
         }
         else {
@@ -304,6 +315,9 @@ namespace RT64 {
         // callback must only issue widgets (no NewFrame/Render); all
         // cross-thread state is atomics in pc_interactive.cpp.
         pc_interactive_draw_overlay();
+        ImGuiIO &io = ImGui::GetIO();
+        wantCaptureKeyboard.store(io.WantCaptureKeyboard, std::memory_order_relaxed);
+        wantCaptureMouse.store(io.WantCaptureMouse, std::memory_order_relaxed);
     }
 
     void Inspector::endFrame() {
@@ -369,16 +383,21 @@ namespace RT64 {
     bool Inspector::handleSdlEvent(SDL_Event *event) {
         assert((sdlWindow != nullptr) && "SDL Events shouldn't be handled if SDL was not used.");
 
-        bool processed = ImGui_ImplSDL3_ProcessEvent(event);
-        if (processed) {
-            if ((event->type == SDL_EVENT_KEY_DOWN) || (event->type == SDL_EVENT_KEY_UP)) {
-                return ImGui::GetIO().WantCaptureKeyboard;
-            }
-            else if ((event->type == SDL_EVENT_MOUSE_MOTION) || (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) || (event->type == SDL_EVENT_MOUSE_BUTTON_UP) || (event->type == SDL_EVENT_MOUSE_WHEEL)) {
-                return ImGui::GetIO().WantCaptureMouse;
+        if (event == nullptr) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> evLock(sdlEventMutex);
+            if (pendingSdlEvents.size() < 4096) {
+                pendingSdlEvents.push_back(*event);
             }
         }
-        
+        if ((event->type == SDL_EVENT_KEY_DOWN) || (event->type == SDL_EVENT_KEY_UP)) {
+            return wantCaptureKeyboard.load(std::memory_order_relaxed);
+        }
+        else if ((event->type == SDL_EVENT_MOUSE_MOTION) || (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) || (event->type == SDL_EVENT_MOUSE_BUTTON_UP) || (event->type == SDL_EVENT_MOUSE_WHEEL)) {
+            return wantCaptureMouse.load(std::memory_order_relaxed);
+        }
         return false;
     }
 };

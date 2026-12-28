@@ -4,8 +4,10 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <filesystem>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -28,6 +30,10 @@ namespace RT64 {
         std::unique_ptr<RenderDescriptorSet> descriptorSet;
         std::unique_ptr<VulkanContext> vulkanContext;
         std::mutex frameMutex;
+        std::mutex sdlEventMutex;
+        std::vector<SDL_Event> pendingSdlEvents;
+        std::atomic<bool> wantCaptureKeyboard{ false };
+        std::atomic<bool> wantCaptureMouse{ false };
 
         Inspector(RenderDevice *device, const RenderSwapChain *swapChain, UserConfiguration::GraphicsAPI graphicsAPI, SDL_Window *sdlWindow);
         ~Inspector();
