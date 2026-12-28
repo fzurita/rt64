@@ -19,11 +19,13 @@
 #include "rt64_gbi_naboo.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <unordered_map>
 
 #include "../include/rt64_extended_gbi.h"
@@ -44,6 +46,7 @@ namespace RT64 {
         static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_2     = 0x014u;
         static constexpr uint32_t NABOO_DMEM_CLIP_RATIO_3     = 0x01Cu;
         static constexpr uint32_t NABOO_DMEM_CALCST_SCALE     = 0x0ECu;
+        static constexpr uint32_t NABOO_DMEM_TERRAIN_MODE_SLOT = 0x101u;
         static constexpr uint32_t NABOO_DMEM_OTHERMODE_COND   = 0x11Cu;
         static constexpr uint32_t NABOO_DMEM_SCISSOR_BYPASS   = 0x120u;
         static constexpr uint32_t NABOO_DMEM_VTX_OFF_XY       = 0x128u;
@@ -59,6 +62,7 @@ namespace RT64 {
         static constexpr uint32_t NABOO_DMEM_GEOM_STATE_37E   = 0x37Eu;
         static constexpr uint32_t NABOO_DMEM_COLOR_LUT        = 0x380u;
         static constexpr uint32_t NABOO_DMEM_WATER_WAVE_LUT   = 0x380u;
+        static constexpr uint32_t NABOO_DMEM_COLOR_IN         = 0x480u;
         static constexpr uint32_t NABOO_DMEM_SIZE_LUT         = 0x480u;
         static constexpr uint32_t NABOO_DMEM_WATER_CREST_CTR  = 0x4FFu;
         static constexpr uint32_t NABOO_DMEM_LIGHT_MODE       = 0x58Bu;
@@ -100,9 +104,10 @@ namespace RT64 {
         /* OtherModeH / OtherModeL bit masks. */
         static constexpr uint32_t NABOO_OMH_CYCLETYPE_MASK    = 0xFFCFFFFFu;
         static constexpr uint32_t NABOO_OMH_CYCLETYPE_2CYC    = 0x00100000u;
-        static constexpr uint32_t NABOO_OML_CVG_X_ALPHA       = 0x0004u;
+        static constexpr uint32_t NABOO_OML_Z_SRC_PRIM        = 0x0004u;
         static constexpr uint32_t NABOO_OML_Z_CMP             = 0x0010u;
         static constexpr uint32_t NABOO_OML_Z_UPD             = 0x0020u;
+        static constexpr uint32_t NABOO_OML_CVG_X_ALPHA       = 0x1000u;
         static constexpr uint32_t NABOO_OML_FORCE_BL          = 0x4000u;
 
         /* BFN heightfield terrain & animated water constants (ov_0f/ov_09/ov_0c/ov_12). */
@@ -266,6 +271,7 @@ namespace RT64 {
         // addresses -> stable RT64 TransformGroup matrixId + optional split M_world/cam.
         static constexpr uint32_t NABOO_MTX_TAG_SLOTS = 0x20000u; // 8 MiB / 64 B
         static NabooMtxEntry nabooMtxTags[NABOO_MTX_TAG_SLOTS] = {};
+        static std::mutex nabooSidebandMutex;
 
         static bool curSplitActive = false;
         static uint32_t curSplitCamSlot = 0;
@@ -286,6 +292,7 @@ namespace RT64 {
         }
 
         uint32_t setCameraSegment(uint32_t camId, const float *view16, const float *proj16) {
+            std::lock_guard<std::mutex> lk(nabooSidebandMutex);
             uint32_t seq = nabooCamNextSeq++;
             if (seq == 0u) {
                 seq = nabooCamNextSeq++;
@@ -301,6 +308,7 @@ namespace RT64 {
         void setMatrixTag(uint32_t phys, uint32_t matrixId) {
             const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
             if (slot < NABOO_MTX_TAG_SLOTS) {
+                std::lock_guard<std::mutex> lk(nabooSidebandMutex);
                 NabooMtxEntry &e = nabooMtxTags[slot];
                 e.matrixId = matrixId;
                 e.hasSplit = 0;
@@ -312,6 +320,7 @@ namespace RT64 {
                             const float *model16, bool isWorldOffset) {
             const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
             if (slot < NABOO_MTX_TAG_SLOTS) {
+                std::lock_guard<std::mutex> lk(nabooSidebandMutex);
                 NabooMtxEntry &e = nabooMtxTags[slot];
                 e.matrixId = matrixId;
                 e.camSlot = camSlot;
@@ -321,18 +330,26 @@ namespace RT64 {
             }
         }
 
-        static inline const NabooMtxEntry *lookupMatrixEntry(uint32_t phys) {
+        static inline bool lookupMatrixEntry(uint32_t phys, NabooMtxEntry &out) {
             const uint32_t slot = (phys & 0xFFFFFFu) >> 6;
             if (slot < NABOO_MTX_TAG_SLOTS) {
-                return &nabooMtxTags[slot];
+                std::lock_guard<std::mutex> lk(nabooSidebandMutex);
+                out = nabooMtxTags[slot];
+                return true;
             }
-            return nullptr;
+            return false;
+        }
+
+        static inline bool lookupCameraEntry(uint32_t camSlot, NabooCamEntry &out) {
+            std::lock_guard<std::mutex> lk(nabooSidebandMutex);
+            out = nabooCams[camSlot & (NABOO_CAM_SLOTS - 1u)];
+            return (out.camSeq == camSlot);
         }
 
         static inline uint32_t lookupMatrixTag(uint32_t phys) {
-            const NabooMtxEntry *e = lookupMatrixEntry(phys);
-            if (e != nullptr) {
-                const uint32_t id = e->matrixId;
+            NabooMtxEntry e;
+            if (lookupMatrixEntry(phys, e)) {
+                const uint32_t id = e.matrixId;
                 if (id != 0u && id != G_EX_ID_AUTO && id != G_EX_ID_IGNORE) {
                     return id;
                 }
@@ -446,13 +463,28 @@ namespace RT64 {
         // ---- swap32 DMEM accessors (for MOVEWORD / Gfx-encoded cells) ----
 
         static inline uint32_t rd32(uint32_t addr) {
-            uint32_t v = 0;
-            memcpy(&v, dmem + (addr & 0xFFCu), 4);
-            return v;
+            if ((addr & 3u) == 0u) {
+                uint32_t v = 0;
+                memcpy(&v, dmem + (addr & 0xFFCu), 4);
+                return v;
+            }
+            return (uint32_t(dmem[((addr + 0u) & 0xFFFu) ^ 3u]) << 24) |
+                   (uint32_t(dmem[((addr + 1u) & 0xFFFu) ^ 3u]) << 16) |
+                   (uint32_t(dmem[((addr + 2u) & 0xFFFu) ^ 3u]) <<  8) |
+                    uint32_t(dmem[((addr + 3u) & 0xFFFu) ^ 3u]);
         }
 
         static inline void wr32(uint32_t addr, uint32_t v) {
-            memcpy(dmem + (addr & 0xFFCu), &v, 4);
+            if ((addr & 3u) == 0u) {
+                memcpy(dmem + (addr & 0xFFCu), &v, 4);
+            } else {
+                // Retail RSP writes unaligned MOVEWORD (e.g. 0x0DBA terrain stride)
+                // as 4 consecutive big-endian bytes in DMEM without masking to 4B alignment.
+                dmem[((addr + 0u) & 0xFFFu) ^ 3u] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+                dmem[((addr + 1u) & 0xFFFu) ^ 3u] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+                dmem[((addr + 2u) & 0xFFFu) ^ 3u] = static_cast<uint8_t>((v >>  8) & 0xFFu);
+                dmem[((addr + 3u) & 0xFFFu) ^ 3u] = static_cast<uint8_t>( v        & 0xFFu);
+            }
         }
 
         static inline uint16_t rd16(uint32_t addr) {
@@ -546,9 +578,20 @@ namespace RT64 {
                 fprintf(stderr, "[naboo-gbi] F5DL stack overflow at depth %d\n", f5dlDepth);
                 return false;
             }
-            f5dlDepth++;
-            f5dlStack[f5dlDepth].retDl = retDl;
-            return enterChunk(state, targetAddr, dl, true);
+            const uint32_t phys = targetAddr & NABOO_RDRAM_ADDR_MASK;
+            if (phys == 0u || phys + 8u > RDRAMSize) {
+                return false;
+            }
+            DisplayList *savedDl = *dl;
+            const int newDepth = f5dlDepth + 1;
+            f5dlDepth = newDepth;
+            f5dlStack[newDepth].retDl = retDl;
+            if (!enterChunk(state, phys, dl, true)) {
+                f5dlDepth = newDepth - 1;
+                *dl = savedDl;
+                return false;
+            }
+            return true;
         }
 
         // ---- Factor5 BFN Heightfield Terrain & Water HLE (0x05 modes 0x09/0x0C/0x0F/0x4F + 0xBE) ----
@@ -594,18 +637,22 @@ namespace RT64 {
             // Per-vertex S10.5 UVs in the 30-slot ring (written by 0xBE at vtx+20)
             uint32_t vertST[32] = {};
 
-            // Base material RDP mode (slot 0) and currently applied override slot (0/1/2)
+            // Base material RDP mode (slot 0), last G_SETCOMBINE seen, and currently applied override slot (0/1/2)
+            uint32_t lastCombine0 = 0;
+            uint32_t lastCombine1 = 0;
             uint32_t baseCombine0 = 0;
             uint32_t baseCombine1 = 0;
             uint32_t baseOtherModeH = 0;
             uint32_t baseOtherModeL = 0;
+            bool baseModeSnapshotted = false;
             uint8_t activeModeSlot = 0;  // 0=base, 1=0xE60 fade, 2=0xE70 water alt
         };
         static NabooTerrainState terrain = {};
 
-        void beginTask(State *state, uint32_t startPhys, DisplayList **dl) {
+        void beginTask(State *state, uint32_t startPhys, DisplayList **dl, DisplayList *dlEnd) {
             // IJ ucode 0x1d60..0x1dbc task-init state.
             f5dlDepth = 0;
+            f5dlStack[0] = { 0u, nullptr, nullptr };
             pendingCall = 0;
             terrain = NabooTerrainState{};
             curBaseMvpValid = false;
@@ -631,6 +678,7 @@ namespace RT64 {
             wr8(0x58A, 0);
             wr8(0x58B, 0xFF);
             wr8(0x37E, 0);
+            wr8(NABOO_DMEM_TERRAIN_MODE_SLOT, 0);
             // Default lit vertex slot 0 = white opaque for sprites/prim-shaded quads.
             dmem[0xD40] = 0xFF; dmem[0xD41] = 0xFF; dmem[0xD42] = 0xFF; dmem[0xD43] = 0xFF;
             for (auto &v : nabooVerts) v.valid = false;
@@ -649,11 +697,21 @@ namespace RT64 {
             state->rsp->modelViewProjChanged = true;
 
             f5dlStack[0].retDl = nullptr;
-            enterChunk(state, startPhys, dl, false);
+            if (dlEnd == nullptr) {
+                enterChunk(state, startPhys, dl, false);
+            } else {
+                // Bounded linear span (non-zero dram_len): no 8-byte Factor5 chunk header
+                // at root, but still initialize f5dlStack[0] so jumpDl/sub-DLs stay clean.
+                f5dlStack[0].nextChunk = 0;
+                f5dlStack[0].chunkEnd = dlEnd;
+            }
         }
 
-        bool checkChunkBoundary(State *state, DisplayList **dl) {
-            if (*dl != nullptr && *dl >= f5dlStack[f5dlDepth].chunkEnd) {
+        bool checkChunkBoundary(State *state, DisplayList **dl, bool boundedRoot) {
+            if (boundedRoot && f5dlDepth == 0) {
+                return false;
+            }
+            if (*dl != nullptr && f5dlStack[f5dlDepth].chunkEnd != nullptr && *dl >= f5dlStack[f5dlDepth].chunkEnd) {
                 const uint32_t next = f5dlStack[f5dlDepth].nextChunk;
                 enterChunk(state, next, dl, false);
                 return true;
@@ -875,7 +933,9 @@ namespace RT64 {
         }
 
         static void adjustVtx(State *state, uint32_t w0, uint32_t w1) {
-            const uint32_t dmemAddr = (w0 >> 8) & 0xFFFu;
+            (void)w0;
+            // Retail IMEM 0x183c hardcodes DMEM 0x170 (NABOO_DMEM_VTX_BUF).
+            const uint32_t dmemAddr = NABOO_DMEM_VTX_BUF;
             uint32_t n = (w1 >> 24) & 0x7Fu;
             if (n == 0) return;
             if (n > 32) n = 32;
@@ -908,7 +968,9 @@ namespace RT64 {
         }
 
         static void loadVtx(State *state, uint32_t w0, uint32_t w1) {
-            const uint32_t dmemAddr = (w0 >> 8) & 0xFFFu;
+            (void)w0;
+            // Retail ov_2d:1d64-1d7c hardcodes DMEM 0x170 (NABOO_DMEM_VTX_BUF).
+            const uint32_t dmemAddr = NABOO_DMEM_VTX_BUF;
             uint32_t n = (w1 >> 24) & 0x7Fu;
             if (n == 0) return;
             if (n > 32) n = 32;
@@ -927,17 +989,33 @@ namespace RT64 {
             ensureTransformAndProjection(state);
             mergeActiveScissor(state, state->rsp->projectionIndex);
 
-            for (uint32_t i = 0; i < n; ++i) {
-                if (dmemAddr + i * 2u + 2u > 0x1000u) break;
-                const uint16_t vidx = rd16LE(dmemAddr + i * 2u);
-                const uint32_t phys = (basePhys + uint32_t(vidx) * 6u) & 0xFFFFFFu;
-                if (phys + 6u > RDRAMSize) continue;
+            // Retail ov_2d:1d60-1dcc iterates backwards from i = n - 1 down to 0 so
+            // expanding 2-byte indices at DMEM 0x170 into 8-byte {x, y, z, 0} records
+            // at DMEM 0x170 + i * 8 never overwrites unread indices before transform.
+            for (int32_t i = static_cast<int32_t>(n) - 1; i >= 0; --i) {
+                const uint32_t idx = static_cast<uint32_t>(i);
+                const uint32_t idxAddr = dmemAddr + idx * 2u;
+                const uint32_t dstAddr = NABOO_DMEM_VTX_BUF + idx * 8u;
+                if (idxAddr + 2u > NABOO_DMEM_SIZE || dstAddr + 8u > NABOO_DMEM_SIZE) continue;
+                const uint16_t vidx = rd16LE(idxAddr);
+                const uint32_t phys = (basePhys + uint32_t(vidx) * 6u) & NABOO_RDRAM_ADDR_MASK;
+                if (phys + 6u > RDRAMSize) {
+                    wr16LE(dstAddr + 0u, 0u);
+                    wr16LE(dstAddr + 2u, 0u);
+                    wr16LE(dstAddr + 4u, 0u);
+                    wr16LE(dstAddr + 6u, 0u);
+                    continue;
+                }
                 int16_t xyz[3];
                 memcpy(xyz, state->fromRDRAM(phys), 6);
+                wr16LE(dstAddr + 0u, static_cast<uint16_t>(xyz[0]));
+                wr16LE(dstAddr + 2u, static_cast<uint16_t>(xyz[1]));
+                wr16LE(dstAddr + 4u, static_cast<uint16_t>(xyz[2]));
+                wr16LE(dstAddr + 6u, 0u);
                 const int16_t x = static_cast<int16_t>(uint16_t(xyz[0]) + x0);
                 const int16_t y = static_cast<int16_t>(uint16_t(xyz[1]) + y0);
                 const int16_t z = static_cast<int16_t>(uint16_t(xyz[2]) + z0);
-                storeNabooVertex(state, i,
+                storeNabooVertex(state, idx,
                                  float(x) - float(sx0),
                                  float(y) - float(sy0),
                                  float(z) - float(sz0));
@@ -951,8 +1029,8 @@ namespace RT64 {
             if (mask == 0) return;
 
             RSP *rsp = state->rsp.get();
-            const NabooMtxEntry *eB = lookupMatrixEntry(mtxVtxGenAddr);
-            if (curSplitActive && eB != nullptr && eB->hasSplit && eB->camSlot == curSplitCamSlot) {
+            NabooMtxEntry eB;
+            if (curSplitActive && lookupMatrixEntry(mtxVtxGenAddr, eB) && eB.hasSplit && eB.camSlot == curSplitCamSlot) {
                 // Fast native path: both bones share the exact same camera Projection;
                 // only swap modelMatrixStack / worldIdx for the secondary bone!
                 const int mIdx = rsp->modelMatrixStackSize - 1;
@@ -969,7 +1047,7 @@ namespace RT64 {
                 const uint32_t savedPendingPhys = curPendingSplitPhys;
                 const uint32_t savedPendingId = curPendingSplitId;
 
-                bindNabooSplitModel(state, mtxVtxGenAddr, *eB);
+                bindNabooSplitModel(state, mtxVtxGenAddr, eB);
                 ensureTransformAndProjection(state);
                 mergeActiveScissor(state, rsp->projectionIndex);
 
@@ -1085,9 +1163,9 @@ namespace RT64 {
             outRGBA[3] =  w        & 0xFFu;
         }
 
-        static void rebuildAndAdjustColors(uint32_t addr, uint32_t countRaw) {
-            if (addr >= 0x588u) return;
-            // Retail IMEM 1bd4 masks count to 7 bits (bit 7 is the lightingBasic bypass flag).
+        static void rebuildAndAdjustColors(uint32_t countRaw) {
+            // Retail IMEM 1be8-1c30 hardcodes DMEM 0x480 and masks count to 7 bits.
+            const uint32_t addr = NABOO_DMEM_COLOR_IN;
             uint32_t count = countRaw & 0x7Fu;
             if (count == 0) return;
             const uint32_t maxCount = (0x588u - addr) >> 2;
@@ -1105,7 +1183,8 @@ namespace RT64 {
             memcpy(dmem + addr, tmp, count * 4u);
         }
 
-        static void lightingBasic(uint32_t dataAddr, uint32_t countRaw) {
+        static void lightingBasic(uint32_t countRaw) {
+            // Retail IMEM 1be8/1c48 hardcodes input color base DMEM 0x480.
             int32_t count = int32_t(countRaw & 0x7Fu);
             uint32_t fac[2][4];
             unpackFactorWord(rd32(0x158), fac[0]);
@@ -1114,7 +1193,7 @@ namespace RT64 {
             uint32_t idx = 0;
             while (count > 0) {
                 for (uint32_t k = 0; k < 4; ++k) {
-                    const uint32_t dOff = (dataAddr & 0xFFCu) + idx * 4u;
+                    const uint32_t dOff = NABOO_DMEM_COLOR_IN + idx * 4u;
                     const uint32_t oOff = 0xD40u + idx * 4u;
                     if (dOff + 4u > 0x1000u || oOff + 4u > 0x1000u) return;
                     const uint32_t *f = fac[idx & 1u];
@@ -1128,21 +1207,44 @@ namespace RT64 {
         }
 
         static inline uint32_t calcPointLightAtten(uint32_t lightPosAddr, uint32_t vtxDmemAddr, uint32_t attenWord) {
-            if (lightPosAddr + 6u > 0x1000u || vtxDmemAddr + 6u > 0x1000u) return 0;
+            if (lightPosAddr + 6u > NABOO_DMEM_SIZE || vtxDmemAddr + 6u > NABOO_DMEM_SIZE) return 0;
             const int32_t x1 = rds16LE(lightPosAddr + 0);
             const int32_t y1 = rds16LE(lightPosAddr + 2);
             const int32_t z1 = rds16LE(lightPosAddr + 4);
-            const int32_t dx = int32_t(rds16LE(vtxDmemAddr + 0)) - x1;
-            const int32_t dy = int32_t(rds16LE(vtxDmemAddr + 2)) - y1;
-            const int32_t dz = int32_t(rds16LE(vtxDmemAddr + 4)) - z1;
-            const uint64_t dist2 = static_cast<uint64_t>(int64_t(dx) * dx + int64_t(dy) * dy + int64_t(dz) * dz);
-            const uint64_t T = 0xFFFF000000000000ULL | (uint64_t(attenWord) << 16);
-            const uint64_t K = dist2 * T;
-            const uint32_t P = static_cast<uint32_t>(K >> 32);
-            return ((P & 0xFFFF0000u) == 0xFFFF0000u) ? (P & 0xFFFFu) : 0u;
+            // Retail ov_1b:1e24 / ov_21:1e7c (vsub): signed 16-bit saturating delta.
+            const int32_t dx = std::clamp(int32_t(rds16LE(vtxDmemAddr + 0)) - x1, -32768, 32767);
+            const int32_t dy = std::clamp(int32_t(rds16LE(vtxDmemAddr + 2)) - y1, -32768, 32767);
+            const int32_t dz = std::clamp(int32_t(rds16LE(vtxDmemAddr + 4)) - z1, -32768, 32767);
+            // Retail ov_1b:1e2c-1e68 / ov_21:1e84-1ec4: dist2 high 16 bits saturate at +32767.
+            const uint64_t rawDist2 = uint64_t(int64_t(dx) * dx) +
+                                      uint64_t(int64_t(dy) * dy) +
+                                      uint64_t(int64_t(dz) * dz);
+            const uint64_t dLo = rawDist2 & 0xFFFFULL;
+            const int64_t  dHi = static_cast<int64_t>(std::min<uint64_t>(rawDist2 >> 16, 0x7FFFULL));
+            // Retail ov_1b:1e70-1e8c / ov_21:1ecc-1ee4 (vmudl/vmadm/vmadn/vmadh):
+            // multiply signed attenWord with saturated vmadh (clamped to [-32768, 32767])
+            // so distant vertices never wrap modularly back into 0xFFFFxxxx.
+            const int64_t  aHi = static_cast<int16_t>((attenWord >> 16) & 0xFFFFu);
+            const uint64_t aLo = attenWord & 0xFFFFu;
+            int64_t acc = static_cast<int64_t>((dLo * aLo) >> 16);
+            acc += dHi * static_cast<int64_t>(aLo);
+            acc += static_cast<int64_t>(dLo) * aHi;
+            const int64_t midBeforeHi = acc >> 16;
+            uint32_t v0;
+            if (midBeforeHi > 32767) {
+                v0 = 0xFFFFu;
+            } else if (midBeforeHi < -32768) {
+                v0 = 0x0000u;
+            } else {
+                v0 = static_cast<uint32_t>(acc & 0xFFFFu);
+            }
+            acc += (dHi * aHi) << 16;
+            const int64_t v1 = std::clamp<int64_t>(acc >> 16, -32768, 32767);
+            return (v1 == -1) ? v0 : 0u;
         }
 
         static void lightingOverlay1(uint32_t w0, uint32_t w1) {
+            (void)w0;
             const uint32_t S = (((w1 >> 24) & 0x7Fu) << 2) + 4u;
             const uint32_t byteLen = std::min(S & 0xFFF8u, uint32_t(0x1000u - 0xD40u));
             memset(dmem + 0xD40u, 0, byteLen);
@@ -1157,7 +1259,8 @@ namespace RT64 {
             uint32_t fac[2][4];
             unpackFactorWord(rd32(0x158), fac[0]);
             unpackFactorWord(rd32(0x15C), fac[1]);
-            const uint32_t dataAddr = (w0 >> 8) & 0xFFFu;
+            // Retail ov_21:1dd0 hardcodes input color base DMEM 0x480.
+            const uint32_t dataAddr = NABOO_DMEM_COLOR_IN;
             const uint32_t pairCount = byteLen >> 3;
             uint32_t lightAddr = 0xB10u;
 
@@ -1238,6 +1341,7 @@ namespace RT64 {
         }
 
         static void lightingOverlay2(uint32_t w0, uint32_t w1) {
+            (void)w0;
             const uint32_t S = (((w1 >> 24) & 0x7Fu) << 2) + 4u;
             const uint32_t byteLen = std::min(S & 0xFFF8u, uint32_t(0x1000u - 0xD40u));
             const uint32_t clearLen = std::min(byteLen + 8u, uint32_t(0x1000u - 0xD40u));
@@ -1253,7 +1357,8 @@ namespace RT64 {
             uint32_t fac[2][4];
             unpackFactorWord(rd32(0x158), fac[0]);
             unpackFactorWord(rd32(0x15C), fac[1]);
-            const uint32_t dataAddr = (w0 >> 8) & 0xFFFu;
+            // Retail ov_1b:1dcc hardcodes input color base DMEM 0x480.
+            const uint32_t dataAddr = NABOO_DMEM_COLOR_IN;
             const uint32_t count = byteLen >> 2; // number of RGBA vertices
             uint32_t lightAddr = 0xB10u;
 
@@ -1377,25 +1482,25 @@ namespace RT64 {
                 } else if (w0 == NABOO_CMD_MOVEMEM_MTX_MAIN) {
                     const uint32_t phys = w1 & 0xFFFFFFu;
                     if (phys + 64u <= RDRAMSize) {
-                        const NabooMtxEntry *e = lookupMatrixEntry(phys);
+                        NabooMtxEntry e;
                         bool usedSplit = false;
-                        if (e != nullptr && e->hasSplit) {
-                            const NabooCamEntry &cam = nabooCams[e->camSlot & (NABOO_CAM_SLOTS - 1u)];
-                            if (cam.camSeq == e->camSlot) {
+                        if (lookupMatrixEntry(phys, e) && e.hasSplit) {
+                            NabooCamEntry cam;
+                            if (lookupCameraEntry(e.camSlot, cam)) {
                                 RSP *rsp = state->rsp.get();
-                                if (!curSplitActive || curSplitCamSlot != e->camSlot) {
+                                if (!curSplitActive || curSplitCamSlot != e.camSlot) {
                                     setNabooViewProjGroupId(rsp, cam.camId);
                                     const hlslpp::float4x4 camProj = float16ToMatrix(cam.proj);
                                     const hlslpp::float4x4 camView = float16ToMatrix(cam.view);
                                     rsp->matrixCommon(camProj, phys, uint8_t(rsp->projMask | rsp->loadMask));
                                     rsp->matrixCommon(camView, phys, uint8_t(rsp->projMask));
                                     curSplitActive = true;
-                                    curSplitCamSlot = e->camSlot;
+                                    curSplitCamSlot = e.camSlot;
                                 }
-                                curSplitIsWorldOffset = (e->isWorldOffset != 0u);
+                                curSplitIsWorldOffset = (e.isWorldOffset != 0u);
                                 curBaseMvpValid = false;
                                 curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
-                                bindNabooSplitModel(state, phys, *e);
+                                bindNabooSplitModel(state, phys, e);
                                 usedSplit = true;
                             }
                         }
@@ -1432,9 +1537,8 @@ namespace RT64 {
                 }
                 break;
             case NABOO_MM_LIGHTING: {
-                const uint32_t dataAddr = (w0 >> 8) & 0xFFFu;
                 if ((w0 >> 22) & 2u) {
-                    rebuildAndAdjustColors(dataAddr, (w1 >> 24) & 0xFFu);
+                    rebuildAndAdjustColors((w1 >> 24) & 0xFFu);
                 }
                 const uint32_t c = ((w1 >> 24) & 0xFFu) | uint32_t(rd8(NABOO_DMEM_LIGHT_MODE));
                 if ((c & 0x80u) == 0) {
@@ -1444,7 +1548,7 @@ namespace RT64 {
                         lightingOverlay2(w0, w1);
                     }
                 } else {
-                    lightingBasic(dataAddr, (w1 >> 24) & 0xFFu);
+                    lightingBasic((w1 >> 24) & 0xFFu);
                 }
                 break;
             }
@@ -1476,19 +1580,24 @@ namespace RT64 {
                 const uint32_t idx = params[i + 4] & 0xFFu;
                 const uint32_t off = (0x170u + idx) & 0xFFEu;
                 if (off + 6u > 0x1000u) { outST[i] = 0; continue; }
-                const int32_t X = rds16LE(off + 0);
-                const int32_t Y = rds16LE(off + 2);
-                const int32_t Z = rds16LE(off + 4);
-                int32_t X1 = X * mtxStAdjust[0] + Y * mtxStAdjust[4] + Z * mtxStAdjust[8]  + mtxStAdjust[12];
-                int32_t Y1 = X * mtxStAdjust[1] + Y * mtxStAdjust[5] + Z * mtxStAdjust[9]  + mtxStAdjust[13];
-                int32_t Z1 = X * mtxStAdjust[2] + Y * mtxStAdjust[6] + Z * mtxStAdjust[10] + mtxStAdjust[14];
-                X1 -= static_cast<int32_t>(static_cast<uint32_t>(uint16_t(subX)) << 16);
-                Y1 -= static_cast<int32_t>(static_cast<uint32_t>(uint16_t(subY)) << 16);
-                Z1 -= static_cast<int32_t>(static_cast<uint32_t>(uint16_t(subZ)) << 16);
+                const int64_t X = rds16LE(off + 0);
+                const int64_t Y = rds16LE(off + 2);
+                const int64_t Z = rds16LE(off + 4);
+                // Retail ov_2a (1db4-1dd8): compute s16.16 product/sub in int64_t
+                // to avoid signed 32-bit overflow UB, then wrap to s16.16.
+                const int64_t X1 = X * int64_t(mtxStAdjust[0]) + Y * int64_t(mtxStAdjust[4]) +
+                                   Z * int64_t(mtxStAdjust[8]) + int64_t(mtxStAdjust[12]) -
+                                   (int64_t(subX) << 16);
+                const int64_t Y1 = X * int64_t(mtxStAdjust[1]) + Y * int64_t(mtxStAdjust[5]) +
+                                   Z * int64_t(mtxStAdjust[9]) + int64_t(mtxStAdjust[13]) -
+                                   (int64_t(subY) << 16);
+                const int64_t Z1 = X * int64_t(mtxStAdjust[2]) + Y * int64_t(mtxStAdjust[6]) +
+                                   Z * int64_t(mtxStAdjust[10]) + int64_t(mtxStAdjust[14]) -
+                                   (int64_t(subZ) << 16);
                 // Retail ov_2a (1e0c-1e58, 1ddc-1de0): signed s16.16 dot/normalize/scale.
-                const int64_t X2 = int64_t(X1);
-                const int64_t Y2 = int64_t(Y1);
-                const int64_t Z2 = int64_t(Z1);
+                const int64_t X2 = int64_t(static_cast<int32_t>(static_cast<uint32_t>(X1)));
+                const int64_t Y2 = int64_t(static_cast<int32_t>(static_cast<uint32_t>(Y1)));
+                const int64_t Z2 = int64_t(static_cast<int32_t>(static_cast<uint32_t>(Z1)));
                 const uint64_t R = static_cast<uint64_t>(((X2 * X2) >> 16) + ((Y2 * Y2) >> 16) + ((Z2 * Z2) >> 16));
                 uint32_t R1 = static_cast<uint32_t>(R);
                 if (R > 0x0000FFFFFFFFULL) R1 = 0x7FFF0000u | uint32_t(R & 0xFFFFu);
@@ -1537,9 +1646,10 @@ namespace RT64 {
             if (pendingCall != 0) {
                 const uint32_t addr = pendingCall;
                 pendingCall = 0;
-                wr32(0x58C, 0);
-                pushSubDl(state, dl, addr, *dl - 1);
-                return;
+                wr32(NABOO_DMEM_PENDING_SUBDL, 0);
+                if (pushSubDl(state, dl, addr, *dl - 1)) {
+                    return;
+                }
             }
 
             const uint32_t *params = reinterpret_cast<const uint32_t *>(*dl);
@@ -1648,6 +1758,7 @@ namespace RT64 {
             const float ndcX = v.tfPos.x / v.tfPos.w;
             const float ndcY = v.tfPos.y / v.tfPos.w;
             const float ndcZ = v.tfPos.z / v.tfPos.w;
+            // Retail ov_15:1d6c-1d74 checks guardband clip bits 0x4343 (2x XY + near/far Z).
             if (ndcX < -xClip || ndcX > xClip || ndcY < -2.0f || ndcY > 2.0f || ndcZ < -1.0f || ndcZ > 1.0f) return;
 
             const interop::RSPViewport &vp = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
@@ -1708,7 +1819,7 @@ namespace RT64 {
             const int16_t S = static_cast<int16_t>(int32_t(E) + off_s - 16);
             const int16_t T = static_cast<int16_t>(int32_t(F) + off_t - 16);
 
-            const float z_f = (v.tfPos.z / v.tfPos.w) * vp.scale.z + vp.translate.z;
+            const float z_f = ndcZ * vp.scale.z + vp.translate.z;
             const int32_t z_i = std::clamp(int32_t(z_f * 32768.0f), 0, 0x7FFF);
             state->rdp->setPrimDepth(uint16_t(z_i), 0);
             state->rdp->setPrimColor(0, 0, params[7]);
@@ -1771,6 +1882,23 @@ namespace RT64 {
             const uint64_t R = ((params[6] & 0xFFFFu) << 16) | (mp & 0xFFFFu);
             const uint32_t colorScale = params[3];
 
+            // Retail ov_24:1df4 calls adjustVtx (0x1838), adding DMEM[0x128..0x12D]
+            // (X0, Y0, Z0) before MVP transform. Sync non-split folded matrix offset too
+            // so stale curFoldedOff from prior draws is updated or unfolded.
+            const bool hasOffset = (rd32(NABOO_DMEM_VTX_OFF_XY) != 0u) || (rd32(NABOO_DMEM_VTX_OFF_Z) != 0u);
+            const uint16_t x0 = hasOffset ? rd16(NABOO_DMEM_VTX_OFF_XY) : 0u;
+            const uint16_t y0 = hasOffset ? rd16(NABOO_DMEM_VTX_OFF_XY + 2u) : 0u;
+            const uint16_t z0 = hasOffset ? rd16(NABOO_DMEM_VTX_OFF_Z) : 0u;
+            const int16_t sx0 = static_cast<int16_t>(x0);
+            const int16_t sy0 = static_cast<int16_t>(y0);
+            const int16_t sz0 = static_cast<int16_t>(z0);
+
+            if (!curSplitActive) {
+                applyWorldVertexOffsetToMatrix(state, sx0, sy0, sz0);
+            }
+            const bool offsetFolded = (!curSplitActive && curBaseMvpValid) ||
+                                      (curSplitActive && curSplitIsWorldOffset);
+
             ensureTransformAndProjection(state);
             const interop::RSPViewport &vp = state->rsp->viewportStack[state->rsp->viewportStackSize - 1];
             const bool isWide = (state->ext.sharedQueueResources != nullptr) &&
@@ -1796,9 +1924,12 @@ namespace RT64 {
                     K >>= 1;
                     if (bit == 0) continue;
 
-                    const float vx = float(verts[i * 4 + 0]);
-                    const float vy = float(verts[i * 4 + 1]);
-                    const float vz = float(verts[i * 4 + 2]);
+                    const int16_t vx16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 0]) + x0);
+                    const int16_t vy16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 1]) + y0);
+                    const int16_t vz16 = static_cast<int16_t>(uint16_t(verts[i * 4 + 2]) + z0);
+                    const float vx = offsetFolded ? (float(vx16) - float(sx0)) : float(vx16);
+                    const float vy = offsetFolded ? (float(vy16) - float(sy0)) : float(vy16);
+                    const float vz = offsetFolded ? (float(vz16) - float(sz0)) : float(vz16);
                     // Retail ov_24:1e64 (byte +6 = size index in 0x480) & 1f3c (byte +7 = color index in 0x380).
                     const uint8_t sizeIdx = rawVerts[i * 8 + 6];
                     const uint8_t colIdx  = rawVerts[i * 8 + 7];
@@ -1810,7 +1941,7 @@ namespace RT64 {
                     const float ndcZ = tfPos.z * invWf;
                     // Retail ov_24:1e48 checks guardband clip bits 0x4343 (2x clip ratio + near/far Z);
                     // scale horizontal guardband by aspect ratio in widescreen so outer-wing particles
-                    // in 21:9 / 32:9 are not hard-culled.
+                    // in 16:9 / 21:9 / 32:9 are not hard-culled.
                     if (ndcX < -xClip || ndcX > xClip || ndcY < -2.0f || ndcY > 2.0f || ndcZ < -1.0f || ndcZ > 1.0f) continue;
 
                     const float screenX = ndcX * vp.scale.x + vp.translate.x;
@@ -1905,13 +2036,15 @@ namespace RT64 {
                 const uint32_t lightAddr = NABOO_DMEM_LIGHT_BUF + count * 8u;
                 if (((L >> count) & 1u) == 0) continue;
 
-                uint16_t F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + uint32_t(rd16LE(lightAddr + 2)) * corrector) << 4) >> 16);
+                // Retail ov_27:1dfc-1e04 (lsv + vmadm): lightAddr+2 age rate is signed s16.
+                const uint32_t ageStep = static_cast<uint32_t>(int32_t(rds16LE(lightAddr + 2)) * int32_t(corrector));
+                uint16_t F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
                 bool endCycle = false;
                 if ((M & NABOO_PARTICLE_FREEZE_AGE) == 0) {
                     int16_t F1;
                     int guard = 0;
                     do {
-                        F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + uint32_t(rd16LE(lightAddr + 2)) * corrector) << 4) >> 16);
+                        F = static_cast<uint16_t>((((uint32_t(rd16LE(lightAddr + 0)) << 12) + ageStep) << 4) >> 16);
                         F1 = static_cast<int16_t>(F + 0xF000u);
                         if (F1 < 0) {
                             wr16LE(lightAddr + 0, F);
@@ -1966,12 +2099,19 @@ namespace RT64 {
                     int16_t ny = static_cast<int16_t>((Y << 4) >> 16);
                     int16_t nz = static_cast<int16_t>((Z << 4) >> 16);
                     if ((M & NABOO_PARTICLE_WRAP_BOUNDS) != 0) {
-                        // Retail ov_27:1f18 (vlt) & 1f24 (vge): wrap into [b, b + s).
+                        // Retail ov_27:1d94 (vaddc max) & 1f18-1f2c (vlt/vaddc + vge/vsubc):
+                        // 16-bit wrapping bounds into [b, int16_t(b + s)).
                         const int16_t bx = rds16LE(NABOO_DMEM_WRAP_BASE + 0), by = rds16LE(NABOO_DMEM_WRAP_BASE + 2), bz = rds16LE(NABOO_DMEM_WRAP_BASE + 4);
                         const int16_t sx = rds16LE(NABOO_DMEM_WRAP_SIZE + 0), sy = rds16LE(NABOO_DMEM_WRAP_SIZE + 2), sz = rds16LE(NABOO_DMEM_WRAP_SIZE + 4);
-                        if (nx < bx) nx = int16_t(nx + sx); else if (nx >= bx + sx) nx = int16_t(nx - sx);
-                        if (ny < by) ny = int16_t(ny + sy); else if (ny >= by + sy) ny = int16_t(ny - sy);
-                        if (nz < bz) nz = int16_t(nz + sz); else if (nz >= bz + sz) nz = int16_t(nz - sz);
+                        const int16_t mx = static_cast<int16_t>(uint16_t(bx) + uint16_t(sx));
+                        const int16_t my = static_cast<int16_t>(uint16_t(by) + uint16_t(sy));
+                        const int16_t mz = static_cast<int16_t>(uint16_t(bz) + uint16_t(sz));
+                        if (nx < bx) nx = static_cast<int16_t>(uint16_t(nx) + uint16_t(sx));
+                        if (nx >= mx) nx = static_cast<int16_t>(uint16_t(nx) - uint16_t(sx));
+                        if (ny < by) ny = static_cast<int16_t>(uint16_t(ny) + uint16_t(sy));
+                        if (ny >= my) ny = static_cast<int16_t>(uint16_t(ny) - uint16_t(sy));
+                        if (nz < bz) nz = static_cast<int16_t>(uint16_t(nz) + uint16_t(sz));
+                        if (nz >= mz) nz = static_cast<int16_t>(uint16_t(nz) - uint16_t(sz));
                     }
                     wr16LE(vtxAddr + 0, uint16_t(nx));
                     wr16LE(vtxAddr + 2, uint16_t(ny));
@@ -1996,33 +2136,19 @@ namespace RT64 {
             return (hi << 16) | static_cast<int32_t>(lo);
         }
 
-        static inline void terrainRestoreBaseMode(State *state) {
-            if (terrain.activeModeSlot != NABOO_TERRAIN_MODE_BASE) {
-                state->rdp->setOtherMode(terrain.baseOtherModeH, terrain.baseOtherModeL);
+        static inline void terrainEmitModeSlot(State *state, uint8_t slot) {
+            if (slot == NABOO_TERRAIN_MODE_BASE) {
+                state->rsp->setOtherMode(terrain.baseOtherModeH, terrain.baseOtherModeL);
                 const uint64_t comb = (static_cast<uint64_t>(terrain.baseCombine1) << 32) |
                                       static_cast<uint64_t>(terrain.baseCombine0);
                 state->rdp->setCombine(comb);
-                terrain.activeModeSlot = NABOO_TERRAIN_MODE_BASE;
-            }
-        }
-
-        static inline void terrainApplyModeSlot(State *state, uint8_t slot) {
-            if (terrain.activeModeSlot == slot) return;
-            if (terrain.activeModeSlot == NABOO_TERRAIN_MODE_BASE) {
-                terrain.baseOtherModeH = state->rdp->otherMode.H;
-                terrain.baseOtherModeL = state->rdp->otherMode.L;
-            }
-            if (slot == NABOO_TERRAIN_MODE_BASE) {
-                terrainRestoreBaseMode(state);
-                return;
-            }
-            if (slot == NABOO_TERRAIN_MODE_FADE_2CYC) {
+            } else if (slot == NABOO_TERRAIN_MODE_FADE_2CYC) {
                 // ov_12:1c68-1c70: 2-cycle fade-to-shade mode from MOVEWORD 0xE64/0xE68/0xE6C.
                 const uint32_t omH = (terrain.baseOtherModeH & NABOO_OMH_CYCLETYPE_MASK) | NABOO_OMH_CYCLETYPE_2CYC;
                 const uint32_t omL = rd32(NABOO_DMEM_TERRAIN_FADE_OML);
                 const uint32_t c0  = rd32(NABOO_DMEM_TERRAIN_FADE_C0);
                 const uint32_t c1  = rd32(NABOO_DMEM_TERRAIN_FADE_C1);
-                state->rdp->setOtherMode(omH, omL);
+                state->rsp->setOtherMode(omH, omL);
                 state->rdp->setCombine((static_cast<uint64_t>(c1) << 32) | uint64_t(c0));
             } else {
                 // ov_12:1c58-1c64: 1-cycle water mode from MOVEWORD 0xE74/0xE78/0xE7C.
@@ -2030,10 +2156,34 @@ namespace RT64 {
                 const uint32_t omL = rd32(NABOO_DMEM_TERRAIN_WATER_OML);
                 const uint32_t c0  = rd32(NABOO_DMEM_TERRAIN_WATER_C0);
                 const uint32_t c1  = rd32(NABOO_DMEM_TERRAIN_WATER_C1);
-                state->rdp->setOtherMode(omH, omL);
+                state->rsp->setOtherMode(omH, omL);
                 state->rdp->setCombine((static_cast<uint64_t>(c1) << 32) | uint64_t(c0));
             }
+        }
+
+        static inline void terrainRestoreBaseMode(State *state) {
+            if (terrain.activeModeSlot != NABOO_TERRAIN_MODE_BASE) {
+                terrainEmitModeSlot(state, NABOO_TERRAIN_MODE_BASE);
+                terrain.activeModeSlot = NABOO_TERRAIN_MODE_BASE;
+                wr8(NABOO_DMEM_TERRAIN_MODE_SLOT, 0u);
+            }
+        }
+
+        static inline void terrainApplyModeSlot(State *state, uint8_t slot) {
+            if (terrain.activeModeSlot == slot) return;
+            if (terrain.activeModeSlot == NABOO_TERRAIN_MODE_BASE && !terrain.baseModeSnapshotted) {
+                terrain.baseOtherModeH = state->rdp->otherMode.H;
+                terrain.baseOtherModeL = state->rdp->otherMode.L;
+                terrain.baseCombine0 = terrain.lastCombine0;
+                terrain.baseCombine1 = terrain.lastCombine1;
+            }
+            if (slot == NABOO_TERRAIN_MODE_BASE) {
+                terrainRestoreBaseMode(state);
+                return;
+            }
+            terrainEmitModeSlot(state, slot);
             terrain.activeModeSlot = slot;
+            wr8(NABOO_DMEM_TERRAIN_MODE_SLOT, static_cast<uint8_t>(slot << 4));
         }
 
         static inline uint8_t clampU8(double v) {
@@ -2048,6 +2198,8 @@ namespace RT64 {
             terrain.stripInProgress = false;
             terrain.tileMode = NABOO_TERRAIN_TILE_UNLIT;
             terrain.activeModeSlot = NABOO_TERRAIN_MODE_BASE;
+            terrain.baseModeSnapshotted = false;
+            wr8(NABOO_DMEM_TERRAIN_MODE_SLOT, 0u);
             wr8(NABOO_DMEM_GEOM_STATE_37E, 0xFFu);
 
             terrain.waterScrollU = static_cast<uint8_t>((params[0] >> 16) & 0xFFu);
@@ -2465,6 +2617,11 @@ namespace RT64 {
             }
 
             // Transform requested vertex spans (b0,b1) for Row A and (b2,b3) for Row B into nabooVerts[0..29].
+            // Retail ov_09/ov_0c transform terrain vertices without DMEM[0x128..0x12C], so
+            // unfold any stale curFoldedOff in non-split fallback mode before transforming.
+            if (!curSplitActive) {
+                applyWorldVertexOffsetToMatrix(state, 0, 0, 0);
+            }
             ensureTransformAndProjection(state);
             mergeActiveScissor(state, state->rsp->projectionIndex);
 
@@ -2517,8 +2674,9 @@ namespace RT64 {
                     const uint32_t addr = pendingCall;
                     pendingCall = 0;
                     wr32(NABOO_DMEM_PENDING_SUBDL, 0);
-                    pushSubDl(state, dl, addr, *dl - 1);
-                    return;
+                    if (pushSubDl(state, dl, addr, *dl - 1)) {
+                        return;
+                    }
                 }
                 terrainProcessStrip(state, params, mode == NABOO_GEN_WATER_STRIP);
                 extra = 2;
@@ -2537,8 +2695,9 @@ namespace RT64 {
                     const uint32_t addr = pendingCall;
                     pendingCall = 0;
                     wr32(NABOO_DMEM_PENDING_SUBDL, 0);
-                    pushSubDl(state, dl, addr, *dl - 1);
-                    return;
+                    if (pushSubDl(state, dl, addr, *dl - 1)) {
+                        return;
+                    }
                 }
                 spriteQuadTexrectGen(state, params);
                 extra = 3;
@@ -2552,8 +2711,9 @@ namespace RT64 {
                     const uint32_t addr = pendingCall;
                     pendingCall = 0;
                     wr32(NABOO_DMEM_PENDING_SUBDL, 0);
-                    pushSubDl(state, dl, addr, *dl - 1);
-                    return;
+                    if (pushSubDl(state, dl, addr, *dl - 1)) {
+                        return;
+                    }
                 }
                 indiTexrectGen(state, params);
                 extra = 4;
@@ -2639,17 +2799,34 @@ namespace RT64 {
         }
 
         static void setOtherModeL(State *state, DisplayList **dl) {
-            if ((((*dl)->w0 >> 23) & 1u) != rd32(NABOO_DMEM_OTHERMODE_COND)) return;
+            const uint32_t w0 = (*dl)->w0;
+            if (((w0 >> 23) & 1u) != rd32(NABOO_DMEM_OTHERMODE_COND)) return;
             uint32_t w1 = (*dl)->w1;
-            // [IJIM] When per-sector portal scissor is bypassed (DMEM 0x120 != 0),
-            // force Z_CMP=1 (bit 4) on opaque depth-writing sector draws (Z_UPD=1,
-            // FORCE_BL=0) so behind-wall/under-floor sectors cannot paint over
-            // foreground geometry.
-            if (rd32(NABOO_DMEM_SCISSOR_BYPASS) != 0u && (state->rdp->otherMode.L & NABOO_OML_CVG_X_ALPHA) == 0u &&
-                (w1 & NABOO_OML_Z_UPD) != 0u && (w1 & NABOO_OML_FORCE_BL) == 0u) {
-                w1 |= NABOO_OML_Z_CMP;
+            const uint32_t field = (w0 >> 16) & 7u;
+            if (field == 4u) {
+                const uint32_t k = w0 & 31u;
+                const uint32_t m = (w0 >> 8) & 31u;
+                uint32_t width = k + 1u;
+                int32_t off = 31 - int32_t(m) - int32_t(k);
+                if (off < 0) {
+                    width = 32u - m;
+                    off = 0;
+                }
+                const uint32_t mask = (width >= 32u) ? 0xFFFFFFFFu : (((1u << width) - 1u) << uint32_t(off));
+                const uint32_t reqBits = NABOO_OML_Z_CMP | NABOO_OML_Z_UPD | NABOO_OML_FORCE_BL;
+                // When per-sector portal scissor is bypassed (DMEM 0x120 != 0),
+                // force Z_CMP=1 (bit 4) on opaque depth-writing sector draws (Z_UPD=1,
+                // FORCE_BL=0, G_ZS_PRIM=0) only when this command writes the render-mode field.
+                if ((mask & reqBits) == reqBits && rd32(NABOO_DMEM_SCISSOR_BYPASS) != 0u) {
+                    const uint32_t effOml = (state->rdp->otherMode.L & ~mask) | (w1 & mask);
+                    if ((effOml & NABOO_OML_Z_SRC_PRIM) == 0u &&
+                        (effOml & NABOO_OML_Z_UPD) != 0u &&
+                        (effOml & NABOO_OML_FORCE_BL) == 0u) {
+                        w1 |= NABOO_OML_Z_CMP;
+                    }
+                }
             }
-            fieldInsert(state, (*dl)->w0, w1);
+            fieldInsert(state, w0, w1);
         }
 
         void texture(State *state, DisplayList **dl) {
@@ -2729,12 +2906,12 @@ namespace RT64 {
             }
         }
 
-        // [IJIM widescreen] Per-8-byte-slot 2-bit mode table over 8 MiB RDRAM
+        // [widescreen] Per-8-byte-slot 2-bit mode table over 8 MiB RDRAM
         // tagging G_TEXRECT commands for widescreen placement:
-        //   0 = normal (4:3 centered)
-        //   1 = stretch (full-viewport sepia pause/inventory snapshot tiles)
-        //   2 = left-anchored (bottom-left health dial tracks viewport left edge)
-        //   3 = right-anchored (top-right C/A buttons & bottom-right meter track right edge)
+        //   0 = normal (4:3 centered, e.g. world-projected reticles and menus)
+        //   1 = stretch (full-viewport transition fade/wipe tiles)
+        //   2 = left-anchored (top-left craft/weapon/ammo HUD tracks left edge)
+        //   3 = right-anchored (top-right radar bezel/halo/ID track right edge)
         enum TexRectMode : uint8_t {
             TEXRECT_MODE_NORMAL       = 0,
             TEXRECT_MODE_STRETCH      = 1,
@@ -2742,14 +2919,20 @@ namespace RT64 {
             TEXRECT_MODE_ANCHOR_RIGHT = 3
         };
         static constexpr uint32_t TEXRECT_MODE_WORDS = (8u * 1024u * 1024u) / (8u * 16u);
-        static uint32_t texRectModeBits[TEXRECT_MODE_WORDS] = {};
+        static std::atomic<uint32_t> texRectModeBits[TEXRECT_MODE_WORDS];
 
         void setTexRectMode(uint32_t dlPhys, uint8_t mode) {
             const uint32_t slot = (dlPhys & NABOO_RDRAM_ADDR_MASK) >> 3;
             const uint32_t wordIdx = slot >> 4;
             if (wordIdx >= TEXRECT_MODE_WORDS) return;
             const uint32_t shift = (slot & 15u) * 2u;
-            texRectModeBits[wordIdx] = (texRectModeBits[wordIdx] & ~(3u << shift)) | (uint32_t(mode & 3u) << shift);
+            const uint32_t clearMask = ~(3u << shift);
+            const uint32_t valBits = uint32_t(mode & 3u) << shift;
+            uint32_t cur = texRectModeBits[wordIdx].load(std::memory_order_relaxed);
+            while (!texRectModeBits[wordIdx].compare_exchange_weak(
+                cur, (cur & clearMask) | valBits,
+                std::memory_order_release, std::memory_order_relaxed)) {
+            }
         }
 
         void setTexRectStretch(uint32_t dlPhys, bool stretch) {
@@ -2761,7 +2944,44 @@ namespace RT64 {
             const uint32_t wordIdx = slot >> 4;
             if (wordIdx >= TEXRECT_MODE_WORDS) return TEXRECT_MODE_NORMAL;
             const uint32_t shift = (slot & 15u) * 2u;
-            return uint8_t((texRectModeBits[wordIdx] >> shift) & 3u);
+            return uint8_t((texRectModeBits[wordIdx].load(std::memory_order_acquire) >> shift) & 3u);
+        }
+
+        void resetPersistentState() {
+            {
+                std::lock_guard<std::mutex> lk(nabooSidebandMutex);
+                memset(nabooMtxTags, 0, sizeof(nabooMtxTags));
+                memset(nabooCams, 0, sizeof(nabooCams));
+                nabooCamNextSeq = 1u;
+            }
+            for (uint32_t i = 0; i < TEXRECT_MODE_WORDS; ++i) {
+                texRectModeBits[i].store(0u, std::memory_order_relaxed);
+            }
+            std::atomic_thread_fence(std::memory_order_release);
+            memset(dmem, 0, sizeof(dmem));
+            memset(f5dlStack, 0, sizeof(f5dlStack));
+            f5dlDepth = 0;
+            pendingCall = 0;
+            terrain = NabooTerrainState{};
+            for (auto &v : nabooVerts) v = NabooVertex{};
+            mtxVtxGen = hlslpp::float4x4::identity();
+            mtxVtxGenAddr = 0;
+            memset(mtxStAdjust, 0, sizeof(mtxStAdjust));
+            curBaseMvp = hlslpp::float4x4::identity();
+            curBaseMvpPhys = 0;
+            curBaseMvpValid = false;
+            curFoldedOff[0] = curFoldedOff[1] = curFoldedOff[2] = 0;
+            curSplitActive = false;
+            curSplitCamSlot = 0;
+            curSplitIsWorldOffset = false;
+            curPendingSplitPhys = 0;
+            curPendingSplitId = 0;
+            taskWorldIdxCache.clear();
+            cacheWorkloadCursor = -1;
+            cacheWorldCount = 0;
+            particleClock = 0;
+            moveWordSeen.clear();
+            deferredSeen.clear();
         }
 
         static void texRectCommon(State *state, DisplayList **dl, bool flip) {
@@ -2769,8 +2989,9 @@ namespace RT64 {
                 const uint32_t addr = pendingCall;
                 pendingCall = 0;
                 wr32(NABOO_DMEM_PENDING_SUBDL, 0);
-                pushSubDl(state, dl, addr, *dl - 1);
-                return;
+                if (pushSubDl(state, dl, addr, *dl - 1)) {
+                    return;
+                }
             }
             const uint32_t dlPhys = (state->RDRAM != nullptr)
                 ? uint32_t(reinterpret_cast<const uint8_t *>(*dl) - state->RDRAM)
@@ -2824,9 +3045,31 @@ namespace RT64 {
         }
 
         static void nabooSetCombine(State *state, DisplayList **dl) {
-            terrain.baseCombine0 = (*dl)->w0;
-            terrain.baseCombine1 = (*dl)->w1;
+            // Record last G_SETCOMBINE without clobbering slot 0 (terrain.baseCombine0/1);
+            // retail ov_12:1c24-1c98 only snapshots [OtherMode, lastCombine] into slot 0
+            // when a material sub-DL terminates via 0xBD (NABOO_OP_ENDDL_ALT).
+            terrain.lastCombine0 = (*dl)->w0;
+            terrain.lastCombine1 = (*dl)->w1;
             GBI_RDP::setCombine(state, dl);
+        }
+
+        static void endDlAlt(State *state, DisplayList **dl) {
+            // Retail ov_12:1c24-1c98 (0xBD): snapshot current [OtherMode, lastCombine]
+            // into terrain slot 0, update 0xE60/0xE70 OtherModeH words, re-emit the
+            // active override slot when DMEM[0x101] != 0, clear 0x58C, and pop DL.
+            terrain.baseOtherModeH = state->rdp->otherMode.H;
+            terrain.baseOtherModeL = state->rdp->otherMode.L;
+            terrain.baseCombine0 = terrain.lastCombine0;
+            terrain.baseCombine1 = terrain.lastCombine1;
+            terrain.baseModeSnapshotted = true;
+            wr32(0xE70u, terrain.baseOtherModeH & NABOO_OMH_CYCLETYPE_MASK);
+            wr32(0xE60u, (terrain.baseOtherModeH & NABOO_OMH_CYCLETYPE_MASK) | NABOO_OMH_CYCLETYPE_2CYC);
+            if (rd8(NABOO_DMEM_TERRAIN_MODE_SLOT) != 0u && terrain.activeModeSlot != NABOO_TERRAIN_MODE_BASE) {
+                terrainEmitModeSlot(state, terrain.activeModeSlot);
+            }
+            pendingCall = 0;
+            wr32(NABOO_DMEM_PENDING_SUBDL, 0);
+            endDl(state, dl);
         }
 
         static void nabooBE(State *state, DisplayList **dl) {
@@ -2837,8 +3080,9 @@ namespace RT64 {
                 const uint32_t addr = pendingCall;
                 pendingCall = 0;
                 wr32(NABOO_DMEM_PENDING_SUBDL, 0);
-                pushSubDl(state, dl, addr, *dl - 1);
-                return;
+                if (pushSubDl(state, dl, addr, *dl - 1)) {
+                    return;
+                }
             }
             if (!terrain.active || !terrain.stripInProgress) {
                 return;
@@ -2913,7 +3157,7 @@ namespace RT64 {
             gbi->map[NABOO_OP_SETOTHERMODE_H]    = &setOtherModeH;
             gbi->map[NABOO_OP_TEXTURE]           = &texture;
             gbi->map[NABOO_OP_MOVEWORD]          = &moveWord;
-            gbi->map[NABOO_OP_ENDDL_ALT]         = &endDl;
+            gbi->map[NABOO_OP_ENDDL_ALT]         = &endDlAlt;
             gbi->map[NABOO_OP_TERRAIN_RESUME]    = &nabooBE;
             gbi->map[NABOO_OP_TRI1]              = &tri1;
             gbi->map[NABOO_OP_TEXRECT]           = &texRect;

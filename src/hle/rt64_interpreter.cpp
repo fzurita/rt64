@@ -222,12 +222,12 @@ namespace RT64 {
         uint8_t opCode;
         GBIFunction func;
         const bool isNaboo = (hleGBI->ucode == GBIUCode::F5NABOO);
-        if (isNaboo && dl != nullptr && dlEnd == nullptr) {
-            GBI_F5NABOO::beginTask(state, dlStartAdddress, &dl);
+        if (isNaboo && dl != nullptr) {
+            GBI_F5NABOO::beginTask(state, dlStartAdddress, &dl, dlEnd);
         }
         while (dl != nullptr) {
-            if (isNaboo && dlEnd == nullptr) {
-                if (GBI_F5NABOO::checkChunkBoundary(state, &dl)) {
+            if (isNaboo) {
+                if (GBI_F5NABOO::checkChunkBoundary(state, &dl, dlEnd != nullptr)) {
                     if (dl == nullptr) break;
                 }
             }
