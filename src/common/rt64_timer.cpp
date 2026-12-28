@@ -5,6 +5,19 @@
 #include <cmath>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
+
 #include "rt64_timer.h"
 
 namespace RT64 {
@@ -24,9 +37,51 @@ namespace RT64 {
     void Timer::preciseSleepUntil(const Timestamp endTime) {
         auto startTime = std::chrono::high_resolution_clock::now();
         int64_t remainingNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(endTime - startTime).count();
-        if (remainingNanoseconds < 0) {
+        if (remainingNanoseconds <= 0) {
             return;
         }
+#ifdef _WIN32
+        // On Windows, std::this_thread::sleep_for(100us) rounds up to the
+        // default 15.625 ms system timer tick when timeBeginPeriod(1) is not
+        // active, blowing past 120+ FPS present intervals and triggering
+        // skipPresent / frameReduction stutters. Use a high-resolution
+        // waitable timer with a sub-0.5 ms YieldProcessor() finish instead.
+        struct HiResTimerHandle {
+            HANDLE handle = nullptr;
+            HiResTimerHandle() {
+                handle = CreateWaitableTimerExW(
+                    nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                if (handle == nullptr) {
+                    handle = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+                }
+            }
+            ~HiResTimerHandle() {
+                if (handle != nullptr) {
+                    CloseHandle(handle);
+                }
+            }
+        };
+        thread_local HiResTimerHandle tlTimer;
+        if (tlTimer.handle != nullptr) {
+            for (;;) {
+                auto now = std::chrono::high_resolution_clock::now();
+                int64_t remNs = std::chrono::duration_cast<std::chrono::nanoseconds>(endTime - now).count();
+                if (remNs <= 0) {
+                    return;
+                }
+                if (remNs > 600'000) {
+                    LARGE_INTEGER due;
+                    due.QuadPart = -((remNs - 500'000) / 100);
+                    if (due.QuadPart < 0 &&
+                        SetWaitableTimer(tlTimer.handle, &due, 0, nullptr, nullptr, FALSE)) {
+                        WaitForSingleObject(tlTimer.handle, INFINITE);
+                        continue;
+                    }
+                }
+                YieldProcessor();
+            }
+        }
+#endif
         double remainingSeconds = remainingNanoseconds / 1'000'000'000.0;
 
         // Duration of the fixed sleep, in nanoseconds.
