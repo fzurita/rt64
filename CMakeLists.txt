@@ -374,6 +374,7 @@ set (SOURCES
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_f3dzex2.cpp"
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_l3dex2.cpp"
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_naboo.cpp"
+    "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_rogue.cpp"
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_rdp.cpp"
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_s2dex.cpp"
     "${PROJECT_SOURCE_DIR}/src/gbi/rt64_gbi_s2dex2.cpp"

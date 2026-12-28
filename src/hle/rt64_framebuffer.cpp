@@ -117,7 +117,14 @@ namespace RT64 {
 
         uint32_t rowBytes = imageRowBytes(width);
         const FramebufferStorage::Handle *storageHandle = fbStorage.get(maxFbPairIndex, addressStart + rowBytes * rowStart);
-        if (storageHandle != nullptr) {
+        if (storageHandle != nullptr && rowBytes > 0) {
+            const uint32_t maxRows = storageHandle->size / rowBytes;
+            if (rowCount > maxRows) {
+                rowCount = maxRows;
+            }
+            if (rowCount == 0) {
+                return nullptr;
+            }
             const uint8_t *RDRAM = fbStorage.getRDRAM(*storageHandle);
             return readChangeFromBytes(worker, fbChangePool, type, fmt, RDRAM, rowStart, rowCount, shaderLibrary);
         }

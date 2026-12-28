@@ -5,6 +5,7 @@
 #include "rt64_interpreter.h"
 
 #include "gbi/rt64_gbi_naboo.h"
+#include "gbi/rt64_gbi_rogue.h"
 
 #include <cassert>
 #include <cstdio>
@@ -222,12 +223,19 @@ namespace RT64 {
         uint8_t opCode;
         GBIFunction func;
         const bool isNaboo = (hleGBI->ucode == GBIUCode::F5NABOO);
+        const bool isRogue = (hleGBI->ucode == GBIUCode::F5ROGUE);
         if (isNaboo && dl != nullptr) {
             GBI_F5NABOO::beginTask(state, dlStartAdddress, &dl, dlEnd);
+        } else if (isRogue && dl != nullptr && dlEnd == nullptr) {
+            GBI_F5ROGUE::beginTask(state, dlStartAdddress, &dl);
         }
         while (dl != nullptr) {
             if (isNaboo) {
                 if (GBI_F5NABOO::checkChunkBoundary(state, &dl, dlEnd != nullptr)) {
+                    if (dl == nullptr) break;
+                }
+            } else if (isRogue && dlEnd == nullptr) {
+                if (GBI_F5ROGUE::checkChunkBoundary(state, &dl)) {
                     if (dl == nullptr) break;
                 }
             }
