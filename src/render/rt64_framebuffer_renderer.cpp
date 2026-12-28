@@ -85,7 +85,7 @@ namespace RT64 {
         }
     }
     
-    RenderViewport convertViewportRect(FixedRect rect, hlslpp::float2 resScale, int32_t fbWidth, float aspectRatioScale, float extOriginPercentage, float horizontalMisalignment, uint16_t leftOrigin, uint16_t rightOrigin) {
+    RenderViewport convertViewportRect(FixedRect rect, hlslpp::float2 resScale, int32_t fbWidth, float aspectRatioScale, float extOriginPercentage, float horizontalMisalignment, uint16_t leftOrigin, uint16_t rightOrigin, bool subpixel = false) {
         auto computeOrigin = [=](uint16_t origin) {
             if (origin < G_EX_ORIGIN_NONE) {
                 return ((fbWidth * origin) / G_EX_ORIGIN_RIGHT) * extOriginPercentage + (fbWidth / 2) * (1.0f - extOriginPercentage);
@@ -104,10 +104,14 @@ namespace RT64 {
             }
         };
         
-        float left = std::round((computeOrigin(leftOrigin) + (rect.left(true) - computeOrigin(leftOrigin)) * aspectRatioScale) * resScale.x);
-        float right = std::round((computeOrigin(rightOrigin) + (rect.right(true) - computeOrigin(rightOrigin)) * aspectRatioScale) * resScale.x);
-        float top = std::round(rect.top(true) * resScale.y);
-        float bottom = std::round(rect.bottom(true) * resScale.y);
+        const float rectLeft   = subpixel ? (rect.ulx * 0.25f) : float(rect.left(true));
+        const float rectRight  = subpixel ? (rect.lrx * 0.25f) : float(rect.right(true));
+        const float rectTop    = subpixel ? (rect.uly * 0.25f) : float(rect.top(true));
+        const float rectBottom = subpixel ? (rect.lry * 0.25f) : float(rect.bottom(true));
+        float left = std::round((computeOrigin(leftOrigin) + (rectLeft - computeOrigin(leftOrigin)) * aspectRatioScale) * resScale.x);
+        float right = std::round((computeOrigin(rightOrigin) + (rectRight - computeOrigin(rightOrigin)) * aspectRatioScale) * resScale.x);
+        float top = std::round(rectTop * resScale.y);
+        float bottom = std::round(rectBottom * resScale.y);
         left = correctMisalignment(left, leftOrigin);
         right = correctMisalignment(right, rightOrigin);
         return RenderViewport(left, top, right - left, bottom - top);
@@ -1668,7 +1672,9 @@ namespace RT64 {
                                 horizontalMisalignment = p.horizontalMisalignment;
                             }
 
-                            RenderViewport viewportRect = convertViewportRect(call.callDesc.rect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, horizontalMisalignment, call.callDesc.rectLeftOrigin, call.callDesc.rectRightOrigin);
+                            const uint32_t rectCycleType = call.shaderDesc.otherMode.cycleType();
+                            const bool subpixelRect = (rectCycleType != G_CYC_FILL) && (rectCycleType != G_CYC_COPY);
+                            RenderViewport viewportRect = convertViewportRect(call.callDesc.rect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, horizontalMisalignment, call.callDesc.rectLeftOrigin, call.callDesc.rectRightOrigin, subpixelRect);
                             triangles.screenScale = { viewportRect.width / framebuffer.viewport.width, viewportRect.height / framebuffer.viewport.height };
                             triangles.screenOffset.x = halfPixelOffset.x + ((viewportRect.x + viewportRect.width / 2.0f) - halfViewportSize.x) / halfViewportSize.x;
                             triangles.screenOffset.y = halfPixelOffset.y + (halfViewportSize.y - (viewportRect.y + viewportRect.height / 2.0f)) / halfViewportSize.y;

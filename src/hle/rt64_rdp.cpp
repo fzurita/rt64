@@ -1362,10 +1362,14 @@ namespace RT64 {
         triPosFloats.insert(triPosFloats.end(), rectPosFloats, rectPosFloats + std::size(rectPosFloats));
         triColorFloats.insert(triColorFloats.end(), rectColorFloats, rectColorFloats + std::size(rectColorFloats));
 
-        const int32_t rectWidth = drawRect.width(true, true);
-        const int32_t rectHeight = drawRect.height(true, true);
-        const int32_t uvWidth = (flip ? rectHeight : rectWidth) << 2;
-        const int32_t uvHeight = (flip ? rectWidth : rectHeight) << 2;
+        const int32_t rectWidth10_2 = (usesFillMode || usesCopyMode)
+            ? (drawRect.width(true, true) << 2)
+            : (drawRect.lrx - drawRect.ulx);
+        const int32_t rectHeight10_2 = (usesFillMode || usesCopyMode)
+            ? (drawRect.height(true, true) << 2)
+            : (drawRect.lry - drawRect.uly);
+        const int32_t uvWidth = flip ? rectHeight10_2 : rectWidth10_2;
+        const int32_t uvHeight = flip ? rectWidth10_2 : rectHeight10_2;
         const int32_t lrs = ((uls << 7) + dsdx * uvWidth) >> 7;
         const int32_t lrt = ((ult << 7) + dtdy * uvHeight) >> 7;
         // [IJIM texrect_subpixel] Do not add a full-scanline vFractionOffset
