@@ -19,6 +19,7 @@ namespace RT64 {
         bool lerpSkew = false;
         bool lerpPerspective = false;
         bool lerpDecompose = true;
+        bool inverseSpace = false;
 
         // Default constructor.
         RigidBody();

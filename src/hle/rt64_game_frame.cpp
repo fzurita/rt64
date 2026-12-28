@@ -552,9 +552,46 @@ namespace RT64 {
                         viewProjMap.rigidBody = prevViewProjMap.rigidBody;
                     }
 
-                    viewProjMap.rigidBody.updateLinear(prevView, curView, projectionLinearComponent);
-                    viewProjMap.rigidBody.updateAngular(prevView, curView, projectionAngularComponent, projectionScaleComponent, projectionSkewComponent);
-                    viewProjMap.rigidBody.updateDecomposition(curView, projectionDecompose);
+                    // [BFN64 highFPS] A camera view matrix V = [R^T; -R^T * p_cam] couples
+                    // camera rotation into its translation row. Decomposing V directly SLERPs
+                    // R^T while LERPing -R^T * p_cam along a chord, leaving a
+                    // (1 - cos(dtheta/2)) * |p_cam| camera-space offset on interpolated frames
+                    // (causing the player craft to oscillate/double at 120 FPS during hard turns
+                    // far from the world origin). Interpolate invertible affine view matrices in
+                    // world camera-pose space (C = V^-1, where C[3].xyz == +p_cam) and invert back.
+                    auto invertAffine4x4 = [](const hlslpp::float4x4 &m) {
+                        const hlslpp::float3x3 inv3 = hlslpp::inverse(extract3x3(m));
+                        const hlslpp::float3 invT = -hlslpp::mul(m[3].xyz, inv3);
+                        return hlslpp::float4x4(
+                            inv3[0][0], inv3[0][1], inv3[0][2], 0.0f,
+                            inv3[1][0], inv3[1][1], inv3[1][2], 0.0f,
+                            inv3[2][0], inv3[2][1], inv3[2][2], 0.0f,
+                            invT.x,     invT.y,     invT.z,     1.0f
+                        );
+                    };
+                    const float prevDet = float(hlslpp::determinant(extract3x3(prevView)));
+                    const float curDet = float(hlslpp::determinant(extract3x3(curView)));
+                    const bool invertViewForDecompose = projectionDecompose &&
+                        isMatrixAffine(prevView) && isMatrixAffine(curView) &&
+                        (fabsf(prevDet) > 1e-18f) &&
+                        (fabsf(curDet) > 1e-18f);
+                    if (invertViewForDecompose) {
+                        const hlslpp::float4x4 invPrevView = invertAffine4x4(prevView);
+                        const hlslpp::float4x4 invCurView = invertAffine4x4(curView);
+                        if (!viewProjMap.rigidBody.inverseSpace) {
+                            viewProjMap.rigidBody.updateDecomposition(invPrevView, true);
+                        }
+                        viewProjMap.rigidBody.inverseSpace = true;
+                        viewProjMap.rigidBody.updateLinear(invPrevView, invCurView, projectionLinearComponent);
+                        viewProjMap.rigidBody.updateAngular(invPrevView, invCurView, projectionAngularComponent, projectionScaleComponent, projectionSkewComponent);
+                        viewProjMap.rigidBody.updateDecomposition(invCurView, true);
+                    }
+                    else {
+                        viewProjMap.rigidBody.inverseSpace = false;
+                        viewProjMap.rigidBody.updateLinear(prevView, curView, projectionLinearComponent);
+                        viewProjMap.rigidBody.updateAngular(prevView, curView, projectionAngularComponent, projectionScaleComponent, projectionSkewComponent);
+                        viewProjMap.rigidBody.updateDecomposition(curView, projectionDecompose);
+                    }
                     viewProjMap.prevTransformIndex = prevProj.transformsIndex;
                 }
                 else {

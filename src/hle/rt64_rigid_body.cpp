@@ -133,6 +133,21 @@ namespace RT64 {
         lerpedTransform = lerpTransforms(prevTransformCopy, curTransform, weight, lerpTranslation, lerpRotation, lerpScale, lerpSkew, lerpPerspective, slerp);
 
         // Compose a matrix from the resultant transform.
-        return recomposeMatrix(lerpedTransform.rotation, lerpedTransform.scale, lerpedTransform.skew, lerpedTransform.translation, lerpedTransform.perspective);
+        hlslpp::float4x4 result = recomposeMatrix(lerpedTransform.rotation, lerpedTransform.scale, lerpedTransform.skew, lerpedTransform.translation, lerpedTransform.perspective);
+        if (inverseSpace) {
+            const hlslpp::float3x3 m3 = extract3x3(result);
+            if (fabsf(float(hlslpp::determinant(m3))) <= 1e-18f) {
+                return lerpMatrixComponents(fallbackPrev, fallbackCur, lerpTranslation, lerpRotation, lerpPerspective, weight);
+            }
+            const hlslpp::float3x3 inv3 = hlslpp::inverse(m3);
+            const hlslpp::float3 invT = -hlslpp::mul(result[3].xyz, inv3);
+            result = hlslpp::float4x4(
+                inv3[0][0], inv3[0][1], inv3[0][2], 0.0f,
+                inv3[1][0], inv3[1][1], inv3[1][2], 0.0f,
+                inv3[2][0], inv3[2][1], inv3[2][2], 0.0f,
+                invT.x,     invT.y,     invT.z,     1.0f
+            );
+        }
+        return result;
     }
 };
