@@ -412,7 +412,7 @@ namespace RT64 {
             // TODO load this into the S2D struct buffer for a more accurate implementation in case there's ever command state bleed.
             const uObjBg *bgObject = reinterpret_cast<const uObjBg *>(state->fromRDRAM(rdramAddress));
             const uObjBg_t &bg = bgObject->bg;
-            assert(bg.imageLoad == S2DEX_G_BGLT_LOADTILE); // TODO: Only the load tile version is implemented.
+            assert((bg.imageLoad == S2DEX_G_BGLT_LOADTILE) || (bg.imageLoad == S2DEX_G_BGLT_LOADBLOCK));
             
             const uint16_t TMEMAddress = 0;
             const uint8_t lineShiftOffset = (bg.imageSiz == G_IM_SIZ_32b) ? 1 : 0;

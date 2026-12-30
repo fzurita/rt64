@@ -903,12 +903,21 @@ namespace RT64 {
         const uint32_t rdramAddress = fromSegmentedMasked(address);
         const Vp_t *vp = reinterpret_cast<const Vp_t *>(state->fromRDRAM(rdramAddress));
         interop::RSPViewport &viewport = viewportStack[viewportStackSize - 1];
+#ifdef RT64_NATIVE_LE_STRUCTS
+        viewport.scale.x = float(vp->vscale[0]) / 4.0f;
+        viewport.scale.y = float(vp->vscale[1]) / 4.0f;
+        viewport.scale.z = float(vp->vscale[2]) / DepthRange;
+        viewport.translate.x = float(state->rdp->movedFromOrigin(vp->vtrans[0], ori) + offx) / 4.0f;
+        viewport.translate.y = float(vp->vtrans[1] + offy) / 4.0f;
+        viewport.translate.z = float(vp->vtrans[2]) / DepthRange;
+#else
         viewport.scale.x = float(vp->vscale[1]) / 4.0f;
         viewport.scale.y = float(vp->vscale[0]) / 4.0f;
         viewport.scale.z = float(vp->vscale[3]) / DepthRange;
         viewport.translate.x = float(state->rdp->movedFromOrigin(vp->vtrans[1], ori) + offx) / 4.0f;
         viewport.translate.y = float(vp->vtrans[0] + offy) / 4.0f;
         viewport.translate.z = float(vp->vtrans[3]) / DepthRange;
+#endif
         extended.viewportOriginStack[viewportStackSize - 1] = ori;
         viewportChanged = true;
     }
@@ -939,6 +948,9 @@ namespace RT64 {
     void RSP::setLightColor(uint8_t index, uint32_t value) {
         assert((index >= 0) && (index <= RSP_MAX_LIGHTS));
         auto &rawLight = lights[index].raw;
+#ifdef RT64_NATIVE_LE_STRUCTS
+        value = __builtin_bswap32(value);
+#endif
         rawLight.words[0] = value;
         rawLight.words[1] = value;
         lightsChanged = true;

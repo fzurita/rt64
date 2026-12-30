@@ -33,6 +33,34 @@ namespace RT64 {
     struct GBI;
 
     struct RSP {
+#ifdef RT64_NATIVE_LE_STRUCTS
+        struct Vertex {
+            int16_t x;
+            int16_t y;
+
+            int16_t z;
+            uint16_t flag;
+
+            int16_t s;
+            int16_t t;
+
+            union {
+                struct {
+                    uint8_t r;
+                    uint8_t g;
+                    uint8_t b;
+                    uint8_t a;
+                } color;
+
+                struct {
+                    int8_t x;
+                    int8_t y;
+                    int8_t z;
+                    int8_t a;
+                } normal;
+            };
+        };
+#else
         struct Vertex {
             int16_t y;
             int16_t x;
@@ -59,6 +87,7 @@ namespace RT64 {
                 } normal;
             };
         };
+#endif
 
         struct VertexPD {
             int16_t y, x;
@@ -79,6 +108,38 @@ namespace RT64 {
             uint32_t words[4];
         };
 
+#ifdef RT64_NATIVE_LE_STRUCTS
+        struct PosLight {
+            uint8_t colr;
+            uint8_t colg;
+            uint8_t colb;
+            uint8_t kc;
+            uint8_t colcr;
+            uint8_t colcg;
+            uint8_t colcb;
+            uint8_t kl;
+            int16_t posx;
+            int16_t posy;
+            int16_t posz;
+            uint8_t kq;
+            uint8_t reserved1;
+        };
+
+        struct DirLight {
+            uint8_t colr;
+            uint8_t colg;
+            uint8_t colb;
+            uint8_t pad1;
+            uint8_t colcr;
+            uint8_t colcg;
+            uint8_t colcb;
+            uint8_t pad2;
+            int8_t dirx;
+            int8_t diry;
+            int8_t dirz;
+            uint8_t pad3;
+        };
+#else
         struct PosLight {
             uint8_t kc;
             uint8_t colb;
@@ -109,6 +170,7 @@ namespace RT64 {
             int8_t diry;
             int8_t dirx;
         };
+#endif
 
         union Light {
             RawLight raw;

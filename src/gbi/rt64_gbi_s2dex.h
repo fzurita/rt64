@@ -31,6 +31,69 @@ namespace RT64 {
     namespace GBI_S2DEX {
         // Structures are already endian-swapped.
 #pragma pack(push,1)
+#ifdef RT64_NATIVE_LE_STRUCTS
+        struct uObjBg_t {
+            uint16_t imageX;
+            uint16_t imageW;
+            int16_t frameX;
+            uint16_t frameW;
+            uint16_t imageY;
+            uint16_t imageH;
+            int16_t frameY;
+            uint16_t frameH;
+            uint32_t imageAddress;
+            uint16_t imageLoad;
+            uint8_t imageFmt;
+            uint8_t imageSiz;
+            uint16_t imagePal;
+            uint16_t imageFlip;
+            uint16_t tmemW;
+            uint16_t tmemH;
+            uint16_t tmemLoadSH;
+            uint16_t tmemLoadTH;
+            uint16_t tmemSizeW;
+            uint16_t tmemSize;
+        };
+
+        struct uObjScaleBg_t {
+            uint16_t imageX;
+            uint16_t imageW;
+            int16_t frameX;
+            uint16_t frameW;
+            uint16_t imageY;
+            uint16_t imageH;
+            int16_t frameY;
+            uint16_t frameH;
+            uint32_t imageAddress;
+            uint16_t imageLoad;
+            uint8_t imageFmt;
+            uint8_t imageSiz;
+            uint16_t imagePal;
+            uint16_t imageFlip;
+            uint16_t scaleW;
+            uint16_t scaleH;
+            int32_t imageYorig;
+            uint8_t padding[4];
+        };
+
+        struct uObjBg {
+            union {
+                uObjBg_t bg;
+                uObjScaleBg_t scaleBg;
+            };
+        };
+
+        struct uObjTxtr {
+            uint32_t type;
+            uint32_t image; // Segmented address
+            uint16_t tmem;
+            uint16_t val1;
+            uint16_t val2;
+            uint16_t sid;
+            uint32_t flag;
+            uint32_t mask;
+        };
+#else
         struct uObjBg_t {
             uint16_t imageW;
             uint16_t imageX;
@@ -92,6 +155,7 @@ namespace RT64 {
             uint32_t flag;
             uint32_t mask;
         };
+#endif
 
         struct uObjTxSprite {
             uObjTxtr txtr;
