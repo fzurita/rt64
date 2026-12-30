@@ -2417,7 +2417,12 @@ namespace RT64 {
         const bool offlineCaptureReq = (ext.sharedQueueResources != nullptr) &&
             ext.sharedQueueResources->offlineMode &&
             ext.sharedQueueResources->offlineCapturePending;
-        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineCaptureReq) {
+        const bool presentForInspector = (!fromEarlyPresent && !workloadChanged &&
+            ext.userConfig->developerMode && (ext.presentQueue->inspector != nullptr));
+        if (presentForInspector) {
+            inspect();
+        }
+        if (fromEarlyPresent || viDifferent || fbChangesMade || screenChangesMade || workloadChanged || offlineCaptureReq || presentForInspector) {
             if (offlineCaptureReq) {
                 ext.sharedQueueResources->offlineCapturePending = false;
             }

@@ -46,6 +46,7 @@ namespace RT64 {
         int32_t invMisalignX = 0;
         bool resolvedTextureDirty = false;
         bool usesHDR = false;
+        bool scratchRamUploaded = false;
 
         RenderTarget(uint32_t addressForName, Framebuffer::Type type, const RenderMultisampling &multisampling, bool usesHDR);
         ~RenderTarget();

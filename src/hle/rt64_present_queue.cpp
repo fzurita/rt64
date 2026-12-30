@@ -351,6 +351,7 @@ namespace RT64 {
                 // The scratch path below keys the same target, so
                 // resize+clear would destroy the rendered frame.
                 bool haveRenderedTarget = !colorTarget->isEmpty() &&
+                    !colorTarget->scratchRamUploaded &&
                     (uint32_t(colorTarget->width) == uint32_t(scratchFb.width));
                 // [IJIM fbLifecycle fix] Scratch-seed suppression: this
                 // VI buffer's RAM range lies inside an already-rendered
@@ -433,6 +434,7 @@ namespace RT64 {
                     if (colorFbChange != nullptr) {
                         colorTarget->copyFromChanges(ext.presentGraphicsWorker, *colorFbChange, scratchFb.width, scratchFb.height, 0, ext.shaderLibrary);
                     }
+                    colorTarget->scratchRamUploaded = true;
                 }
 
                 scratchFbChangePool.reset();

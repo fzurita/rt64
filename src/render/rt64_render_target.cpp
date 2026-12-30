@@ -62,6 +62,7 @@ namespace RT64 {
     }
 
     bool RenderTarget::resize(RenderWorker *worker, uint32_t newWidth, uint32_t newHeight) {
+        scratchRamUploaded = false;
         // IJIM fbResize lane: env-gated resize census (IJIM_FBRESIZE_TRACE=1).
         static const bool ijimFbzTrace = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
         const bool insufficientSize = (width < newWidth) || (height < newHeight);
