@@ -7,6 +7,8 @@
 #include "shared/rt64_hlsl.h"
 #include "shared/rt64_video_interface.h"
 
+extern "C" void pc_interactive_viewport_insets(float *top_px, float *bottom_px);
+
 namespace RT64 {
     // VIRenderer
 
@@ -112,7 +114,19 @@ namespace RT64 {
             : hlslpp::float2(vi.fbSize());
         const hlslpp::float2 sdSize = removeBlackBorders ? activeScanSize : hlslpp::float2(320.0f, 240.0f);
         const hlslpp::float2 hdSize = computeHDSize(sdSize, resolutionScale, downsamplingScale);
-        const hlslpp::float2 windowSize = { float(swapChain->getWidth()), float(swapChain->getHeight()) };
+        float topInset = 0.0f;
+        float bottomInset = 0.0f;
+        pc_interactive_viewport_insets(&topInset, &bottomInset);
+        if (topInset < 0.0f) topInset = 0.0f;
+        if (bottomInset < 0.0f) bottomInset = 0.0f;
+        const float rawW = float(swapChain->getWidth());
+        const float rawH = float(swapChain->getHeight());
+        if (topInset + bottomInset >= rawH - 16.0f) {
+            topInset = 0.0f;
+            bottomInset = 0.0f;
+        }
+        const hlslpp::float2 windowSize = { rawW, rawH - topInset - bottomInset };
+        const hlslpp::float2 windowOffset = { 0.0f, topInset };
 
         // Query the VI for the current rendering area.
         hlslpp::float4 viViewRect = vi.viewRectangle() * sdSize.xyxy;
@@ -121,13 +135,13 @@ namespace RT64 {
         // Scale all the rectangles to the space of the Window.
         hlslpp::float2 topLeftViewport = fromSDtoHD({ float(viViewRect.x), float(viViewRect.y) }, sdSize, hdSize);
         hlslpp::float2 bottomRightViewport = fromSDtoHD({ float(viViewRect.x + viViewRect.z), float(viViewRect.y + viViewRect.w) }, sdSize, hdSize);
-        topLeftViewport = fromHDtoWindow(topLeftViewport, hdSize, windowSize);
-        bottomRightViewport = fromHDtoWindow(bottomRightViewport, hdSize, windowSize);
+        topLeftViewport = windowOffset + fromHDtoWindow(topLeftViewport, hdSize, windowSize);
+        bottomRightViewport = windowOffset + fromHDtoWindow(bottomRightViewport, hdSize, windowSize);
 
         hlslpp::float2 topLeftScissor = fromSDtoHD({ float(viCropRect.x), float(viCropRect.y) }, sdSize, hdSize);
         hlslpp::float2 bottomRightScissor = fromSDtoHD({ float(viCropRect.x + viCropRect.z), float(viCropRect.y + viCropRect.w) }, sdSize, hdSize);
-        topLeftScissor = fromHDtoWindow(topLeftScissor, hdSize, windowSize);
-        bottomRightScissor = fromHDtoWindow(bottomRightScissor, hdSize, windowSize);
+        topLeftScissor = windowOffset + fromHDtoWindow(topLeftScissor, hdSize, windowSize);
+        bottomRightScissor = windowOffset + fromHDtoWindow(bottomRightScissor, hdSize, windowSize);
 
         viewport = RenderViewport(topLeftViewport.x, topLeftViewport.y, bottomRightViewport.x - topLeftViewport.x, bottomRightViewport.y - topLeftViewport.y);
         scissor = RenderRect(lround(topLeftScissor.x), lround(topLeftScissor.y), lround(bottomRightScissor.x), lround(bottomRightScissor.y));
