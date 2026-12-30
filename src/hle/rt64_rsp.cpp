@@ -53,6 +53,7 @@ namespace RT64 {
         vertices.fill({});
         indices.fill(0);
         used.reset();
+        screenModified.reset();
         lights.fill({});
         segments.fill(0);
         viewportStack[0] = {};
@@ -693,6 +694,7 @@ namespace RT64 {
             lookAtIndices.emplace_back(curLookAtIndex);
             indices[i] = uint32_t(globalIndex) + (i - dstIndex);
             used[i] = false;
+            screenModified[i] = false;
 
             if constexpr (addEmptyVelocity) {
                 velFloats.emplace_back(0.0f);
@@ -811,6 +813,7 @@ namespace RT64 {
             // First bit being 0 indicates it should modify only XY.
             modifyPosUints.emplace_back(globalIndex << 1);
             modifyPosUints.emplace_back(value);
+            screenModified[dstIndex] = true;
 
             // We decode on the CPU anyway for draw area tracking and the debugger.
             const uint16_t extX = (value >> 16) & 0xFFFF;
@@ -1097,6 +1100,12 @@ namespace RT64 {
             state->loadDrawState();
         }
 
+        const bool triScreenModified = !rawGlobalIndices && (screenModified[a] || screenModified[b] || screenModified[c]);
+        if ((drawCall.triangleCount > 0) && (drawCall.screenSpaceXY != triScreenModified)) {
+            state->flush();
+        }
+        drawCall.screenSpaceXY = triScreenModified;
+
         const bool usesShade = geometryMode & G_SHADE;
         const bool usesLighting = geometryMode & G_LIGHTING;
         const bool usesFog = geometryMode & G_FOG;
@@ -1162,9 +1171,12 @@ namespace RT64 {
                 drawRect.lry = std::max(drawRect.lry, int32_t(hlslpp::ceil(v.y).x * 4.0f));
             }
 
-            const interop::RSPViewport &viewport = viewportStack[viewportStackSize - 1];
-            const FixedRect viewportClipRect = viewport.rect(clipRatios.data());
-            drawRect = viewportClipRect.intersection(scissorRect.intersection(drawRect));
+            drawRect = scissorRect.intersection(drawRect);
+            if (!triScreenModified) {
+                const interop::RSPViewport &viewport = viewportStack[viewportStackSize - 1];
+                const FixedRect viewportClipRect = viewport.rect(clipRatios.data());
+                drawRect = viewportClipRect.intersection(drawRect);
+            }
             if (!drawRect.isNull()) {
                 fbPair.drawColorRect.merge(drawRect);
                 if (otherModeStack[otherModeStackSize - 1].zUpd()) {

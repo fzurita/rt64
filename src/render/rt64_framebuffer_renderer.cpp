@@ -1713,7 +1713,7 @@ namespace RT64 {
                         triangles.scissor = convertFixedRect(call.callDesc.scissorRect, p.resolutionScale, p.fbWidth, scissorInvRatioScale, extOriginPercentage, int32_t(scissorHorizontalMisalignment), call.callDesc.scissorLeftOrigin, call.callDesc.scissorRightOrigin);
 
                         bool usesViewport = (proj.type == Projection::Type::Perspective) || (proj.type == Projection::Type::Orthographic);
-                        if (usesViewport) {
+                        if (usesViewport && !call.callDesc.screenSpaceXY) {
                             triangles.scissor = viewportScissorIntersection(viewportClip, triangles.scissor);
                         }
                         

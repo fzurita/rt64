@@ -141,6 +141,7 @@ namespace RT64 {
         drawCall.cullBothMask = 0;
         drawCall.shadingSmoothMask = 0;
         drawCall.NoN = false;
+        drawCall.screenSpaceXY = false;
         drawCall.extendedType = DrawExtendedType::None;
         drawCall.extendedFlags = {};
         drawCall.drawStatusChanges = 0;
@@ -534,6 +535,7 @@ namespace RT64 {
         drawCall.minWorldMatrix = USHRT_MAX;
         drawCall.maxWorldMatrix = 0;
         drawCall.triangleCount = 0;
+        drawCall.screenSpaceXY = false;
     }
     
     void State::submitFramebufferPair(FramebufferPair::FlushReason flushReason) {

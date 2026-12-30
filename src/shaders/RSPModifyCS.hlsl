@@ -32,5 +32,11 @@ void CSMain(uint modifyIndex : SV_DispatchThreadID) {
         const int intY = int(extY) << 16 >> 16;
         screenPos[vertexIndex].x = intX / 4.0f;
         screenPos[vertexIndex].y = intY / 4.0f;
+        if (screenPos[vertexIndex].w <= 1e-5f) {
+            screenPos[vertexIndex].w = 1.0f;
+            if (screenPos[vertexIndex].z < 0.0f || screenPos[vertexIndex].z > 1.0f) {
+                screenPos[vertexIndex].z = 0.0f;
+            }
+        }
     }
 }

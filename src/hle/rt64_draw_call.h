@@ -97,6 +97,7 @@ namespace RT64 {
         uint8_t textureTile;
         uint8_t textureLevels;
         bool NoN;
+        bool screenSpaceXY;
 
         // RSP specific parameters.
         uint32_t geometryMode;
