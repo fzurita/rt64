@@ -21,6 +21,7 @@ namespace RT64 {
 
             Mode mode;
             bool removeBlackBorders;
+            int presentFit; /* 0 = Fit (pillarbox/letterbox), 1 = Zoom/Crop (fill), 2 = Stretch */
         };
         
         struct Rect {

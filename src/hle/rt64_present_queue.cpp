@@ -95,6 +95,7 @@ namespace RT64 {
         hlslpp::float2 resolutionScale;
         EnhancementConfiguration::Presentation::Mode presentationMode;
         bool removeBlackBorders;
+        int presentFit;
         UserConfiguration::RefreshRate refreshRate;
         UserConfiguration::Filtering filtering;
         uint32_t viOriginalRate;
@@ -104,6 +105,7 @@ namespace RT64 {
             resolutionScale = ext.sharedResources->resolutionScale;
             presentationMode = ext.sharedResources->enhancementConfig.presentation.mode;
             removeBlackBorders = ext.sharedResources->enhancementConfig.presentation.removeBlackBorders;
+            presentFit = ext.sharedResources->enhancementConfig.presentation.presentFit;
             refreshRate = ext.sharedResources->userConfig.refreshRate;
             filtering = ext.sharedResources->userConfig.filtering;
             viOriginalRate = ext.sharedResources->viOriginalRate;
@@ -542,6 +544,7 @@ namespace RT64 {
                     renderParams.filtering = filtering;
                     renderParams.vi = &present.screenVI;
                     renderParams.removeBlackBorders = removeBlackBorders;
+                    renderParams.presentFit = presentFit;
 
                     const bool useDownsampling = (colorTarget->downsampleMultiplier > 1);
                     if (useDownsampling) {

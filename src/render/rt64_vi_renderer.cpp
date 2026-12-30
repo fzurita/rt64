@@ -4,6 +4,8 @@
 
 #include "rt64_vi_renderer.h"
 
+#include <algorithm>
+
 #include "shared/rt64_hlsl.h"
 #include "shared/rt64_video_interface.h"
 
@@ -25,19 +27,33 @@ namespace RT64 {
         return coordinate * relativeScale;
     }
 
-    inline hlslpp::float2 fromHDtoWindow(hlslpp::float2 coordinate, hlslpp::float2 hdSize, hlslpp::float2 windowSize) {
+    inline hlslpp::float2 fromHDtoWindow(hlslpp::float2 coordinate, hlslpp::float2 hdSize, hlslpp::float2 windowSize, int presentFit) {
         const hlslpp::float2 hdCenter = hdSize / 2;
         const hlslpp::float2 windowCenter = windowSize / 2;
         const hlslpp::float2 relativeCoordinate = { coordinate.x - hdCenter.x, coordinate.y - hdCenter.y };
 
-        // Window is wider than virtual HD TV, we do pillarboxing.
-        float relativeScale;
-        if ((windowSize.x / windowSize.y) > (hdSize.x / hdSize.y)) {
-            relativeScale = windowSize.y / hdSize.y;
+        if (presentFit == 2) {
+            return {
+                windowCenter.x + relativeCoordinate.x * (windowSize.x / hdSize.x),
+                windowCenter.y + relativeCoordinate.y * (windowSize.y / hdSize.y)
+            };
         }
-        // Window is taller than virtual HD TV, we do letterboxing.
-        else {
-            relativeScale = windowSize.x / hdSize.x;
+
+        float relativeScale;
+        if (presentFit == 1) {
+            // Zoom/Crop: fill the entire window keeping aspect ratio (crops overflow cleanly via scissor).
+            if ((windowSize.x / windowSize.y) > (hdSize.x / hdSize.y)) {
+                relativeScale = windowSize.x / hdSize.x;
+            } else {
+                relativeScale = windowSize.y / hdSize.y;
+            }
+        } else {
+            // Fit (default): pillarbox or letterbox so the full frame is visible.
+            if ((windowSize.x / windowSize.y) > (hdSize.x / hdSize.y)) {
+                relativeScale = windowSize.y / hdSize.y;
+            } else {
+                relativeScale = windowSize.x / hdSize.x;
+            }
         }
 
         return windowCenter + relativeCoordinate * relativeScale;
@@ -71,7 +87,7 @@ namespace RT64 {
 
         RenderViewport viewport;
         RenderRect scissor;
-        getViewportAndScissor(p.swapChain, *p.vi, p.resolutionScale, p.downsamplingScale, p.removeBlackBorders, viewport, scissor);
+        getViewportAndScissor(p.swapChain, *p.vi, p.resolutionScale, p.downsamplingScale, p.removeBlackBorders, viewport, scissor, p.presentFit);
         p.commandList->setViewports(viewport);
         p.commandList->setScissors(scissor);
 
@@ -88,7 +104,7 @@ namespace RT64 {
         p.commandList->drawInstanced(3, 1, 0, 0);
     }
 
-    void VIRenderer::getViewportAndScissor(const RenderSwapChain *swapChain, const VI &vi, hlslpp::float2 resolutionScale, uint32_t downsamplingScale, bool removeBlackBorders, RenderViewport &viewport, RenderRect &scissor) {
+    void VIRenderer::getViewportAndScissor(const RenderSwapChain *swapChain, const VI &vi, hlslpp::float2 resolutionScale, uint32_t downsamplingScale, bool removeBlackBorders, RenderViewport &viewport, RenderRect &scissor, int presentFit) {
         // We define three different coordinate spaces to work with to translate the VI parameters into the Window.
         //
         // VideoSD: This corresponds to the SD TV Scanline space, which is what the VI natively works on.
@@ -135,15 +151,24 @@ namespace RT64 {
         // Scale all the rectangles to the space of the Window.
         hlslpp::float2 topLeftViewport = fromSDtoHD({ float(viViewRect.x), float(viViewRect.y) }, sdSize, hdSize);
         hlslpp::float2 bottomRightViewport = fromSDtoHD({ float(viViewRect.x + viViewRect.z), float(viViewRect.y + viViewRect.w) }, sdSize, hdSize);
-        topLeftViewport = windowOffset + fromHDtoWindow(topLeftViewport, hdSize, windowSize);
-        bottomRightViewport = windowOffset + fromHDtoWindow(bottomRightViewport, hdSize, windowSize);
+        topLeftViewport = windowOffset + fromHDtoWindow(topLeftViewport, hdSize, windowSize, presentFit);
+        bottomRightViewport = windowOffset + fromHDtoWindow(bottomRightViewport, hdSize, windowSize, presentFit);
 
         hlslpp::float2 topLeftScissor = fromSDtoHD({ float(viCropRect.x), float(viCropRect.y) }, sdSize, hdSize);
         hlslpp::float2 bottomRightScissor = fromSDtoHD({ float(viCropRect.x + viCropRect.z), float(viCropRect.y + viCropRect.w) }, sdSize, hdSize);
-        topLeftScissor = windowOffset + fromHDtoWindow(topLeftScissor, hdSize, windowSize);
-        bottomRightScissor = windowOffset + fromHDtoWindow(bottomRightScissor, hdSize, windowSize);
+        topLeftScissor = windowOffset + fromHDtoWindow(topLeftScissor, hdSize, windowSize, presentFit);
+        bottomRightScissor = windowOffset + fromHDtoWindow(bottomRightScissor, hdSize, windowSize, presentFit);
+
+        const float scMinX = 0.0f;
+        const float scMaxX = rawW;
+        const float scMinY = topInset;
+        const float scMaxY = rawH - bottomInset;
+        const float scL = std::max(scMinX, std::min(scMaxX, float(topLeftScissor.x)));
+        const float scT = std::max(scMinY, std::min(scMaxY, float(topLeftScissor.y)));
+        const float scR = std::max(scL,    std::min(scMaxX, float(bottomRightScissor.x)));
+        const float scB = std::max(scT,    std::min(scMaxY, float(bottomRightScissor.y)));
 
         viewport = RenderViewport(topLeftViewport.x, topLeftViewport.y, bottomRightViewport.x - topLeftViewport.x, bottomRightViewport.y - topLeftViewport.y);
-        scissor = RenderRect(lround(topLeftScissor.x), lround(topLeftScissor.y), lround(bottomRightScissor.x), lround(bottomRightScissor.y));
+        scissor = RenderRect(lround(scL), lround(scT), lround(scR), lround(scB));
     }
 };
