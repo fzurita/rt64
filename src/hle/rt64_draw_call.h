@@ -154,6 +154,7 @@ namespace RT64 {
         uint8_t reinterpretSiz;
         uint8_t reinterpretFmt;
         bool rawTMEM;
+        bool bilerp;
         bool valid;
 
         bool validTexcoords() const {

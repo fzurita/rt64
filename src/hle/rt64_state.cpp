@@ -281,6 +281,7 @@ namespace RT64 {
                     dstCallTile.reinterpretSiz = 0;
                     dstCallTile.reinterpretFmt = 0;
                     dstCallTile.tlut = rdp->otherMode.textLUT();
+                    dstCallTile.bilerp = (rdp->otherMode.textFilt() != G_TF_POINT);
                     dstCallTile.minTexcoord = { INT_MAX, INT_MAX };
                     dstCallTile.maxTexcoord = { INT_MIN, INT_MIN };
 
@@ -976,9 +977,17 @@ namespace RT64 {
                 // correctness of the texcoord determination can be guaranteed to not cause issues elsewhere.
                 const bool bigTextureCheck = (callTile.sampleWidth > 0x1000) || (callTile.sampleHeight > 0x1000);
                 if (bigTextureCheck) {
-                    callTile.sampleWidth = maxTexcoord.x;
-                    callTile.sampleHeight = maxTexcoord.y;
-                    callTile.rawTMEM = TMEMHasher::requiresRawTMEM(callTile.loadTile, maxTexcoord.x, maxTexcoord.y, callTile.tlut);
+                    int sampleW = maxTexcoord.x;
+                    int sampleH = maxTexcoord.y;
+                    // Bilinear sampling over [0, sampleH) can touch texel index sampleH
+                    // (e.g., the +1 overlap row loaded by S2DEX bg1Cyc with usesBilerp).
+                    // Include the extra row in the uploaded texture whenever it fits in TMEM.
+                    if (callTile.bilerp && sampleW > 0 && sampleH > 0 && !TMEMHasher::requiresRawTMEM(callTile.loadTile, sampleW, sampleH + 1, callTile.tlut)) {
+                        sampleH += 1;
+                    }
+                    callTile.sampleWidth = sampleW;
+                    callTile.sampleHeight = sampleH;
+                    callTile.rawTMEM = TMEMHasher::requiresRawTMEM(callTile.loadTile, sampleW, sampleH, callTile.tlut);
                 }
             }
 

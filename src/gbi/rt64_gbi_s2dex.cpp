@@ -213,8 +213,31 @@ namespace RT64 {
             //
             const bool rdpUsesBilerp = (rdp->otherMode.textFilt() == G_TF_BILERP);
             const bool bilerpFixEnabled = state->ext.enhancementConfig->s2dex.fixBilerpMismatch;
-            if (usesBilerp && !rdpUsesBilerp && bilerpFixEnabled) {
-                usesBilerp = 0;
+            if (bilerpFixEnabled) {
+                if (usesBilerp && !rdpUsesBilerp) {
+                    usesBilerp = 0;
+                }
+                else if (!usesBilerp && rdpUsesBilerp) {
+                    // Games like Resident Evil 2 set G_TF_BILERP on the RDP without setting
+                    // S2DEX_G_OBJRM_BILERP. At native 1:1 resolution this is hidden because
+                    // texel centers align with pixels, but at upscaled resolutions the lack
+                    // of a 1-row TMEM overlap causes hard horizontal seams every slice.
+                    // Only enable bilerp overlap if at least 2 lines fit in TMEM so
+                    // imageSliceLines stays >= 1.
+                    int16_t checkTmemSize = (scaleBg.imageFmt == G_IM_FMT_CI) ? 256 : 512;
+                    int16_t checkTmemShift = (0x200 >> scaleBg.imageSiz);
+                    int16_t checkTmemMask = (checkTmemShift - 1);
+                    int32_t checkSliceWmax = (scaleBg.imageSiz == G_IM_SIZ_32b)
+                        ? 0x2800
+                        : std::min(((scaleBg.frameW * scaleW) >> 7) + 32, int32_t(imageSrcW));
+                    if (scaleBg.imageSiz == G_IM_SIZ_32b) {
+                        checkTmemSize = 480;
+                    }
+                    uint16_t checkTmemSliceWmax = (checkSliceWmax + checkTmemMask) / checkTmemShift + 1;
+                    if (checkTmemSize / checkTmemSliceWmax > 1) {
+                        usesBilerp = 1;
+                    }
+                }
             }
 
             int16_t imageW = (frameW * scaleW) >> 7;
