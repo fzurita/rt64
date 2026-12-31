@@ -1313,7 +1313,7 @@ namespace RT64 {
 
                     // Ensure dimensions are the same for the color and depth targets.
                     rtWidth = std::max(uint32_t(colorFb->width), colorTarget->width);
-                    rtHeight = std::max(colorHeight, colorTarget->height);
+                    rtHeight = std::max(std::max(colorHeight, uint32_t(colorFb->height)), colorTarget->height);
 
                     // Retrieve the depth target.
                     if (depthFb != nullptr) {

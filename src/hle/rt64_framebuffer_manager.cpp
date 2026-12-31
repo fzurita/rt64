@@ -83,6 +83,28 @@ namespace RT64 {
                 // stay with upstream's own resets (readHeight=0 above,
                 // renderSetup history reset, hashTracking recompute).
             }
+            else if ((ijimOldW != 0) && (ijimOldSiz == siz) && (fb.lastWriteType != Framebuffer::Type::None)) {
+                // [RE2 stride-reinterpreted FB] Games such as Resident Evil 2
+                // render a full-screen background (or depth) pass into this
+                // exact RDRAM address at one stride (e.g. S2DEX2 512x509) and
+                // then switch SETCIMG to the display stride (596) to draw 3D
+                // actors / 2D overlays on top. When the lowest 3D/2D primitive
+                // stops above the bottom of the screen (e.g. row 391 of 437),
+                // resetting maxHeight to `height` causes clearColorTarget +
+                // readChangeFromStorage to upload only `height` rows from
+                // RDRAM, leaving a solid black strip at the bottom. Preserve
+                // the byte-covered row count across the stride change so the
+                // entire background is uploaded from RDRAM.
+                const uint64_t oldRowBytes = uint64_t(ijimOldW << ijimOldSiz) >> 1;
+                const uint64_t newRowBytes = uint64_t(width << siz) >> 1;
+                const uint64_t oldH = std::max(ijimOldH, ijimOldMaxH);
+                if ((oldH > 0) && (newRowBytes > 0)) {
+                    const uint64_t coveredRows = (oldRowBytes * oldH) / newRowBytes;
+                    if ((coveredRows > fb.maxHeight) && (coveredRows <= 512u)) {
+                        fb.maxHeight = uint32_t(coveredRows);
+                    }
+                }
+            }
         }
         else {
             fb.maxHeight = std::max(fb.maxHeight, height);

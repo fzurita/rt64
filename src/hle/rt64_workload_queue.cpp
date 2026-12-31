@@ -479,6 +479,11 @@ namespace RT64 {
 
                     rtWidth = targetWidth;
                     rtHeight = targetHeight;
+                    if ((colorFb != nullptr) && (colorFb->height > nativeColorHeight)) {
+                        uint32_t fbTargetWidth = 0, fbTargetHeight = 0, fbTargetMisalignX = 0;
+                        RenderTarget::computeScaledSize(nativeColorWidth, colorFb->height, fixedResScale, fbTargetWidth, fbTargetHeight, fbTargetMisalignX);
+                        rtHeight = std::max(rtHeight, fbTargetHeight);
+                    }
 
                     // The desired size should not be less than the existing size of the color and depth targets.
                     RenderTarget *chosenRt = nullptr;
