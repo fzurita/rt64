@@ -447,14 +447,26 @@ namespace RT64 {
             }
 
             const uint32_t Division = (bg.imageFmt == G_IM_FMT_CI) ? 2 : 1;
-            const uint16_t bgRectCount = bg.imageH / (bg.tmemH / Division); // TODO: Check for remaining pixels for the last Texrect.
-            bgRectLrt = (bg.tmemH / Division) - lrSubstract;
-            rdp->setTileSize(G_TX_RENDERTILE, 0, 0, bgRectLrs, bgRectLrt);
+            const uint16_t stripH = bg.tmemH / Division;
+            if (stripH > 0) {
+                const uint16_t bgRectCount = bg.imageH / stripH;
+                const uint16_t bgRectRem = bg.imageH % stripH;
+                bgRectLrt = stripH - lrSubstract;
+                rdp->setTileSize(G_TX_RENDERTILE, 0, 0, bgRectLrs, bgRectLrt);
 
-            for (uint16_t r = 0; r < bgRectCount; r++) {
-                const uint16_t bgRectUlt = r * (bg.tmemH / Division);
-                rdp->loadTile(G_TX_LOADTILE, 0, bgRectUlt, bgRectLrs, bgRectUlt + bgRectLrt);
-                rdp->drawTexRect(bg.frameX, bg.frameY + bgRectUlt, bg.frameX + bg.frameW - lrSubstract, bg.frameY + bgRectUlt + bgRectLrt, G_TX_RENDERTILE, 0, 0, dsdx, dsdy, false);
+                for (uint16_t r = 0; r < bgRectCount; r++) {
+                    const uint16_t bgRectUlt = r * stripH;
+                    rdp->loadTile(G_TX_LOADTILE, 0, bgRectUlt, bgRectLrs, bgRectUlt + bgRectLrt);
+                    rdp->drawTexRect(bg.frameX, bg.frameY + bgRectUlt, bg.frameX + bg.frameW - lrSubstract, bg.frameY + bgRectUlt + bgRectLrt, G_TX_RENDERTILE, 0, 0, dsdx, dsdy, false);
+                }
+
+                if (bgRectRem >= lrSubstract) {
+                    const uint16_t bgRectUlt = bgRectCount * stripH;
+                    const uint16_t remLrt = bgRectRem - lrSubstract;
+                    rdp->setTileSize(G_TX_RENDERTILE, 0, 0, bgRectLrs, remLrt);
+                    rdp->loadTile(G_TX_LOADTILE, 0, bgRectUlt, bgRectLrs, bgRectUlt + remLrt);
+                    rdp->drawTexRect(bg.frameX, bg.frameY + bgRectUlt, bg.frameX + bg.frameW - lrSubstract, bg.frameY + bgRectUlt + remLrt, G_TX_RENDERTILE, 0, 0, dsdx, dsdy, false);
+                }
             }
 
             state->endSpriteCommand();
