@@ -758,7 +758,7 @@ namespace RT64 {
         {
             FramebufferDrawChangesDescriptorSet descriptorSet;
             layoutBuilder.begin();
-            layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 2, RenderShaderStageFlag::PIXEL);
+            layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 3, RenderShaderStageFlag::PIXEL);
             layoutBuilder.addDescriptorSet(descriptorSet);
             layoutBuilder.end();
             fbChangesDrawColor.pipelineLayout = layoutBuilder.create(device);

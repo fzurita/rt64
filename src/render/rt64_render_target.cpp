@@ -262,7 +262,7 @@ namespace RT64 {
         invMisalignX = src->invMisalignX;
     }
 
-    void RenderTarget::copyFromChanges(RenderWorker *worker, const FramebufferChange &fbChange, uint32_t fbWidth, uint32_t fbHeight, uint32_t rowStart, const ShaderLibrary *shaderLibrary) {
+    void RenderTarget::copyFromChanges(RenderWorker *worker, const FramebufferChange &fbChange, uint32_t fbWidth, uint32_t fbHeight, uint32_t rowStart, const ShaderLibrary *shaderLibrary, bool smoothFilter) {
         // IJIM fbResize lane: env-gated change-object census.
         static const bool ijimFbzTraceC = (std::getenv("IJIM_FBRESIZE_TRACE") != nullptr);
         if (ijimFbzTraceC && (fbWidth == 448 || width == 448)) {
@@ -307,11 +307,13 @@ namespace RT64 {
 
         struct FbChangesDrawCommonCB {
             uint32_t Resolution[2];
+            uint32_t SmoothFilter;
         };
 
         FbChangesDrawCommonCB commonCB;
         commonCB.Resolution[0] = fbWidth;
         commonCB.Resolution[1] = fbHeight;
+        commonCB.SmoothFilter = (smoothFilter && (format == colorBufferFormat(usesHDR))) ? 1U : 0U;
 
         // Adjust the viewport and scissor to the center.
         // TODO: Should it query from the FB pair somehow if it's an FB pair that is supposed to have aspect ratio adjustment?

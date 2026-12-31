@@ -1485,6 +1485,7 @@ namespace RT64 {
                             fbPair.colorImage.fmt, fbPair.depthImage.address, fbPair.startFbOperations.size(), fbPair.endFbOperations.size());
                         fflush(stderr);
                     }
+                    renderTargetManager.smoothColorChanges = (ext.userConfig->filtering == UserConfiguration::Filtering::Linear);
                     framebufferManager.recordOperations(ext.framebufferGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                         fbPair.startFbOperations, renderTargetManager, resolutionScale, pairCursor, workload.submissionFrame);
                     if (fbzP) { fprintf(stderr, "[fbz-opsstart-done] pair=%u\n", pairCursor); fflush(stderr); }
@@ -1591,7 +1592,7 @@ namespace RT64 {
                             }
 
                             if (colorFbChange != nullptr) {
-                                colorTarget->copyFromChanges(ext.framebufferGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary);
+                                colorTarget->copyFromChanges(ext.framebufferGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary, renderTargetManager.smoothColorChanges);
                                 if (fbzP) { fprintf(stderr, "[fbz-copyfromchanges-color-done] pair=%u\n", pairCursor); fflush(stderr); }
                             }
 
@@ -1723,6 +1724,7 @@ namespace RT64 {
                             fflush(stderr);
                         }
                     }
+                    renderTargetManager.smoothColorChanges = (ext.userConfig->filtering == UserConfiguration::Filtering::Linear);
                     framebufferManager.recordOperations(ext.framebufferGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                         fbPair.endFbOperations, renderTargetManager, resolutionScale, pairCursor, workload.submissionFrame);
                     if (fbzP) { fprintf(stderr, "[fbz-pair-done] pair=%u\n", pairCursor); fflush(stderr); }

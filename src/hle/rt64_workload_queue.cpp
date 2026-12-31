@@ -833,6 +833,7 @@ namespace RT64 {
             for (uint32_t f = ijimChunkStart; f < ijimChunkEnd; f++) {
                 const FramebufferPair &fbPair = workload.fbPairs[f];
                 bool validTargets = getTargetsFromPair(f);
+                targetManager.smoothColorChanges = (ext.sharedResources->userConfig.filtering == UserConfiguration::Filtering::Linear);
                 fbManager.recordOperations(ext.workloadGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                     fbPair.startFbOperations, targetManager, fixedResScale, f, workload.submissionFrame);
 
@@ -866,7 +867,7 @@ namespace RT64 {
                                 Framebuffer::Type::Color, colorImg.fmt, f, colorFb->readHeight, readRowCount, ext.shaderLibrary);
 
                             if (colorFbChange != nullptr) {
-                                colorTarget->copyFromChanges(ext.workloadGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary);
+                                colorTarget->copyFromChanges(ext.workloadGraphicsWorker, *colorFbChange, colorFb->width, readRowCount, colorFb->readHeight, ext.shaderLibrary, targetManager.smoothColorChanges);
                             }
 
                             colorFb->readHeight = colorFb->height;
@@ -957,6 +958,7 @@ namespace RT64 {
                     }
                 }
                 
+                targetManager.smoothColorChanges = (ext.sharedResources->userConfig.filtering == UserConfiguration::Filtering::Linear);
                 fbManager.recordOperations(ext.workloadGraphicsWorker, &workload.fbChangePool, &workload.fbStorage, ext.shaderLibrary, ext.textureCache,
                     fbPair.endFbOperations, targetManager, fixedResScale, f, workload.submissionFrame);
             }

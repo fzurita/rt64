@@ -29,6 +29,7 @@ namespace RT64 {
         std::unordered_map<uint64_t, RenderTarget *> overrideMap;
         RenderMultisampling multisampling;
         bool usesHDR = false;
+        bool smoothColorChanges = false;
 
         RenderTargetManager();
         void setMultisampling(const RenderMultisampling &multisampling);

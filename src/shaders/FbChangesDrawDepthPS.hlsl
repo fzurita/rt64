@@ -4,6 +4,7 @@
 
 struct FbChangesDrawCommonCB {
     uint2 Resolution;
+    uint SmoothFilter;
 };
 
 [[vk::push_constant]] ConstantBuffer<FbChangesDrawCommonCB> gConstants : register(b0);

@@ -209,7 +209,7 @@ namespace RT64 {
             RenderTargetKey targetKey(it->second.addressStart, it->second.width, it->second.siz, it->second.lastWriteType);
             RenderTarget &target = targetManager.get(targetKey);
             if (!target.isEmpty()) {
-                target.copyFromChanges(renderWorker, *fbChange, it->second.width, it->second.height, 0, shaderLibrary);
+                target.copyFromChanges(renderWorker, *fbChange, it->second.width, it->second.height, 0, shaderLibrary, targetManager.smoothColorChanges);
             }
         }
     }
@@ -306,7 +306,7 @@ namespace RT64 {
             colorTarget.clearColorTarget(renderWorker);
             FramebufferChange *fbChange = fbIt->second.readChangeFromStorage(renderWorker, fbStorage, scratchChangePool, Framebuffer::Type::Color, fbIt->second.lastWriteFmt, maxFbPairIndex, 0, fbIt->second.height, shaderLibrary);
             if (fbChange != nullptr) {
-                colorTarget.copyFromChanges(renderWorker, *fbChange, fbIt->second.width, fbIt->second.height, 0, shaderLibrary);
+                colorTarget.copyFromChanges(renderWorker, *fbChange, fbIt->second.width, fbIt->second.height, 0, shaderLibrary, targetManager.smoothColorChanges);
             }
         }
 
